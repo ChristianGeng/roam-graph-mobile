@@ -38,6 +38,64 @@ void main() {
     expect((await again.savedFolder())!.uri, dir.path);
   });
 
+  group('further notes folders (#334)', () {
+    late Directory second;
+    late String statePath;
+
+    DesktopFolderAccess pickOf(String path) =>
+        DesktopFolderAccess(statePath: statePath, pick: () async => path);
+
+    setUp(() {
+      second = Directory.systemTemp.createTempSync('roam-desktop-second');
+      statePath = '${dir.path}${sep}state.json';
+    });
+    tearDown(() => second.deleteSync(recursive: true));
+
+    test('a state file of the single folder migrates: no further folder',
+        () async {
+      // The file as the app wrote it before several folders.
+      File(statePath).writeAsStringSync(jsonEncode({'path': dir.path}));
+      final old = DesktopFolderAccess(statePath: statePath);
+      expect((await old.savedFolder())!.uri, dir.path);
+      expect(await old.savedMoreFolders(), isEmpty);
+    });
+
+    test('a folder is added, remembered in order, and removed', () async {
+      await access.pickFolder();
+      final added = (await pickOf(second.path).addFolder())!;
+      expect(added.uri, second.path);
+      expect(added.hasAccess, isTrue);
+      final again = DesktopFolderAccess(statePath: statePath);
+      expect((await again.savedFolder())!.uri, dir.path);
+      expect([for (final f in await again.savedMoreFolders()) f.uri],
+          [second.path]);
+      // The same folder twice is the same notes twice.
+      await pickOf(second.path).addFolder();
+      await pickOf(dir.path).addFolder();
+      expect(await again.savedMoreFolders(), hasLength(1));
+
+      await again.removeFolder(second.path);
+      expect(await again.savedMoreFolders(), isEmpty);
+      expect((await again.savedFolder())!.uri, dir.path);
+    });
+
+    test('choosing the first folder again keeps the further ones',
+        () async {
+      await access.pickFolder();
+      await pickOf(second.path).addFolder();
+      final third = Directory.systemTemp.createTempSync('roam-desktop-third');
+      addTearDown(() => third.deleteSync(recursive: true));
+      await pickOf(third.path).pickFolder();
+      final again = DesktopFolderAccess(statePath: statePath);
+      expect((await again.savedFolder())!.uri, third.path);
+      expect([for (final f in await again.savedMoreFolders()) f.uri],
+          [second.path]);
+      // A further folder chosen as the first is the first only.
+      await pickOf(second.path).pickFolder();
+      expect(await again.savedMoreFolders(), isEmpty);
+    });
+  });
+
   test('lists files with paths from the folder, without Syncthing\'s',
       () async {
     final folder = (await access.pickFolder())!;

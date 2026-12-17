@@ -32,6 +32,13 @@ import java.util.concurrent.Executors
  *   ever chosen
  * - pickFolder() -> {uri, name, hasAccess, canWrite} or null if the user
  *   cancelled
+ * - savedMoreFolders() -> [{uri, name, hasAccess, canWrite}] for the further
+ *   notes folders of the graph (#334), in the order they were added
+ * - addFolder() -> {uri, name, hasAccess, canWrite} of the folder the user
+ *   picked and added to the further folders, or null if cancelled. The
+ *   first folder and the others keep their access.
+ * - removeFolder({uri}) -> true; the folder is no longer one of the further
+ *   folders and its access is given back
  * - listFiles({uri, skipDirs}) -> [{path, uri, directory, modified, size}]
  *   for every file and directory below the folder, with paths relative to
  *   it, leaving out (and not entering) directories named in skipDirs
@@ -74,6 +81,11 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         private const val PREFS = "folder_access"
         private const val KEY_URI = "tree_uri"
 
+        // The further notes folders (#334): URIs, one per line. A phone
+        // that only ever had one folder has no such value, and reads as
+        // before.
+        private const val KEY_MORE = "more_tree_uris"
+
         // One scan thread for the whole process, shared by every instance,
         // so a recreated activity does not leave idle threads behind.
         private val executor = Executors.newSingleThreadExecutor { task ->
@@ -85,10 +97,23 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
     private val prefs get() = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private var pendingPick: MethodChannel.Result? = null
 
+    /** True while the open picker adds a further folder (#334) instead of choosing the first. */
+    private var pendingAdd = false
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "savedFolder" -> result.success(savedFolder())
             "pickFolder" -> pickFolder(result)
+            "savedMoreFolders" -> result.success(moreUris().map { describeFolder(it) })
+            "addFolder" -> pickFolder(result, add = true)
+            "removeFolder" -> {
+                val uri = call.argument<String>("uri")
+                if (uri == null) {
+                    result.error("bad_args", "uri is missing", null)
+                    return
+                }
+                removeFolder(uri, result)
+            }
             "listFiles" -> {
                 val uri = call.argument<String>("uri")
                 if (uri == null) {
@@ -244,6 +269,14 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
 
     private fun savedFolder(): Map<String, Any>? {
         val uriString = prefs.getString(KEY_URI, null) ?: return null
+        return describeFolder(uriString)
+    }
+
+    /** The further folders (#334), in the order they were added; one URI per line. */
+    private fun moreUris(): List<String> =
+        (prefs.getString(KEY_MORE, null) ?: "").split("\n").filter { it.isNotEmpty() }
+
+    private fun describeFolder(uriString: String): Map<String, Any> {
         val uri = Uri.parse(uriString)
         val permissions = activity.contentResolver.persistedUriPermissions
         val hasAccess = permissions.any { it.uri == uri && it.isReadPermission }
@@ -300,12 +333,28 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         return false
     }
 
-    private fun pickFolder(result: MethodChannel.Result) {
+    /** Takes the folder with [uriString] out of the further folders and gives back its access. */
+    private fun removeFolder(uriString: String, result: MethodChannel.Result) {
+        val kept = moreUris().filter { it != uriString }
+        if (!prefs.edit().putString(KEY_MORE, kept.joinToString("\n")).commit()) {
+            result.error("save_failed", "Could not save the folders. Try again.", null)
+            return
+        }
+        // Only a folder no other entry still uses loses its permission.
+        val inUse = setOfNotNull(prefs.getString(KEY_URI, null)) + kept
+        for (permission in activity.contentResolver.persistedUriPermissions) {
+            if (permission.uri.toString() == uriString && uriString !in inUse) release(permission)
+        }
+        result.success(true)
+    }
+
+    private fun pickFolder(result: MethodChannel.Result, add: Boolean = false) {
         if (pendingPick != null) {
             result.error("busy", "The folder picker is already open", null)
             return
         }
         pendingPick = result
+        pendingAdd = add
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
             Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
@@ -332,6 +381,8 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         if (requestCode != REQUEST_PICK) return false
         val result = pendingPick
         pendingPick = null
+        val add = pendingAdd
+        pendingAdd = false
 
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null) {
@@ -356,7 +407,25 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         // Save the new folder durably before releasing the old one, so the
         // saved folder never points at a released permission. If saving
         // fails, keep the old folder and give back the new permission.
-        if (!prefs.edit().putString(KEY_URI, uri.toString()).commit()) {
+        // Adding a folder (#334) puts it after the others and keeps them;
+        // choosing a folder replaces the first one and keeps the further
+        // ones, except the same folder.
+        val first = prefs.getString(KEY_URI, null)
+        val more = moreUris()
+        val uriString = uri.toString()
+        val saved = if (add) {
+            val editor = prefs.edit()
+            if (uriString != first && uriString !in more) {
+                editor.putString(KEY_MORE, (more + uriString).joinToString("\n"))
+            }
+            editor.commit()
+        } else {
+            prefs.edit()
+                .putString(KEY_URI, uriString)
+                .putString(KEY_MORE, more.filter { it != uriString }.joinToString("\n"))
+                .commit()
+        }
+        if (!saved) {
             if (!heldBefore) {
                 for (permission in resolver.persistedUriPermissions) {
                     if (permission.uri == uri) release(permission)
@@ -365,12 +434,13 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
             result?.error("save_failed", "Could not save the chosen folder. Try again.", null)
             return true
         }
-        // Keep only the folder just chosen: Android limits how many
+        // Keep only the folders of the graph: Android limits how many
         // persisted permissions an app may hold.
+        val keep = setOfNotNull(prefs.getString(KEY_URI, null)) + moreUris()
         for (permission in resolver.persistedUriPermissions) {
-            if (permission.uri != uri) release(permission)
+            if (permission.uri.toString() !in keep) release(permission)
         }
-        result?.success(savedFolder())
+        result?.success(if (add) describeFolder(uriString) else savedFolder())
         return true
     }
 

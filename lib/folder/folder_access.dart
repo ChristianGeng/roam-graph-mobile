@@ -83,11 +83,46 @@ abstract interface class FolderAccess {
   Future<void> deleteFile(String uri, {required String expected});
 }
 
+/// The further notes folders of the graph (#334), after the first one that
+/// [FolderAccess.savedFolder] gives. A separate interface, so that the
+/// screen reads one folder only where this is not given. A folder is
+/// listed, read and written through [FolderAccess], by its URI.
+abstract interface class MoreFolders {
+  /// The further folders chosen earlier, in the order they were added.
+  Future<List<ChosenFolder>> savedMoreFolders();
+
+  /// Opens the folder picker and adds the folder to the further ones. Null
+  /// if the user cancelled; the same folder as one already in the graph is
+  /// not added again.
+  Future<ChosenFolder?> addFolder();
+
+  /// Takes the folder with the URI [uri] out of the further folders, and
+  /// gives back the access to it.
+  Future<void> removeFolder(String uri);
+}
+
 /// [FolderAccess] through the Android code in `FolderAccess.kt`.
-class PlatformFolderAccess implements FolderAccess {
+class PlatformFolderAccess implements FolderAccess, MoreFolders {
   const PlatformFolderAccess();
 
   static const _channel = MethodChannel('roam_graph/folder');
+
+  @override
+  Future<List<ChosenFolder>> savedMoreFolders() async {
+    final folders = await _channel
+        .invokeListMethod<Map<Object?, Object?>>('savedMoreFolders');
+    return [
+      for (final map in folders ?? const <Map<Object?, Object?>>[])
+        _toFolder(map)!,
+    ];
+  }
+
+  @override
+  Future<ChosenFolder?> addFolder() => _folderFrom('addFolder');
+
+  @override
+  Future<void> removeFolder(String uri) =>
+      _channel.invokeMethod<bool>('removeFolder', {'uri': uri});
 
   @override
   Future<ChosenFolder?> savedFolder() => _folderFrom('savedFolder');

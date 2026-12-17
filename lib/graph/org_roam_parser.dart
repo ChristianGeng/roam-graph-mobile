@@ -69,7 +69,9 @@ String parserFingerprint([List<String> linkTypes = defaultLinkTypes]) =>
 
 /// Parses one file. [path] is relative to `roam/` and is stored as given.
 /// [root] is the folder org-roam's absolute paths start with; it appears in
-/// Org's `FILE` property.
+/// Org's `FILE` property, unless [absolute] gives the file's whole path
+/// (a file of another notes folder than the first, #334, whose [path] does
+/// not continue [root]).
 ///
 /// A file org-roam fails on, such as one with an unterminated quote in
 /// `ROAM_ALIASES`, gives no nodes and links but an [RoamFileData.error]:
@@ -78,11 +80,14 @@ RoamFileData parseRoamFile(
   String path,
   String text, {
   String root = '',
+  String? absolute,
   List<String> todoKeywords = doomTodoKeywords,
   List<String> linkTypes = defaultLinkTypes,
 }) {
   try {
-    return _FileParser(path, text, root, todoKeywords, linkTypes).parse();
+    return _FileParser(path, text, root, todoKeywords, linkTypes,
+            absolute: absolute)
+        .parse();
   } on FormatException catch (e) {
     return RoamFileData(path: path, error: e.message);
   }
@@ -168,12 +173,14 @@ typedef _Piece = ({int line, String text, bool parsed});
 
 class _FileParser {
   _FileParser(
-      this.path, String text, this.root, this.defaultTodo, this.linkTypes)
+      this.path, String text, this.root, this.defaultTodo, this.linkTypes,
+      {this.absolute})
       : lines = _normalize(text).split('\n'),
         syntax = _LinkSyntax.of(linkTypes);
 
   final String path;
   final String root;
+  final String? absolute;
   final List<String> lines;
   final List<String> defaultTodo;
   final List<String> linkTypes;
@@ -199,7 +206,8 @@ class _FileParser {
   /// The timestamps of each line, found once.
   final _timestampsOfLine = <int, List<_Timestamp>>{};
 
-  String get _filePath => root.isEmpty ? path : '$root/$path';
+  String get _filePath =>
+      absolute ?? (root.isEmpty ? path : '$root/$path');
 
   RoamFileData parse() {
     final headingLines = <int>[

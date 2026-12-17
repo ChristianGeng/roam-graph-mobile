@@ -5589,6 +5589,55 @@ Numbered 164: #314 took 163.
   formula is still drawn rather than shown as source.
 - **Tests:** `test/node_view/drawn_latex_test.dart`.
 
+## 168. Several notes folders are parts of one graph (#334)
+
+- **What:** the app reads a list of notes folders, not one. The folder
+  chosen so far is the first entry and nothing has to be set again; "Add
+  notes folder" in "Folder and index" adds further ones (Android: the same
+  folder picker and persisted permission as the first folder; desktop: the
+  folder dialog). Each further folder is a *part* of the graph, scanned like
+  `roam/`: recursively, with the same exclude rules (`daily/`, Syncthing's
+  files, conflict copies). Its notes are in its `roam/` if it has one or is
+  one, else in the folder itself. All notes go into the same database, so
+  `id:` links resolve across parts.
+- **Why:** the private notes live in their own repository and reach the
+  phone as a separate Syncthing folder (a symlink does not survive
+  Syncthing). #330 to #333 (create in a part, filter, links to notes not on
+  the device, hide a part from the AI) need to know which part a note is
+  from.
+- **Paths:** the first part keeps its paths as they were. A note of another
+  part has the path `@<folder name>/<path in the folder>` in the app, so two
+  parts can hold a file of the same name (`lib/graph/notes_parts.dart`).
+  `RoamGraph.parts` and `RoamGraph.partOf(path)` give a note's part. The
+  database keeps org-roam's schema: no column is added; a file's part is
+  told by the root its absolute path starts with.
+- **Emacs path per part (#303):** the setting "Notes folder on the computer
+  with Emacs" is per folder. The first folder keeps the old value
+  (`emacsRoamDirectory`); further folders have an entry by their URI in
+  `emacsRoamDirectories`, set in "Folder and index". Not set: the folder's
+  own default root (decision 160). Two parts never share a root; a repeated
+  one gets ` 2` added. The index marker names all folders and roots, so a
+  change of folders or paths rebuilds the index once.
+- **Duplicate IDs:** an ID found in two parts is reported as before (the
+  "duplicates" list names both files); the database keeps the first node,
+  as org-roam does. As before, the report is made while the files are read:
+  "Rebuild index" shows it again.
+- **Storage:** desktop `folder.json` keeps `path` (first folder) and gets
+  `more` (list); Android's preferences keep `tree_uri` and get
+  `more_tree_uris`. An older state has neither and reads as one folder.
+  The interface is `MoreFolders`, separate from `FolderAccess`, so a
+  platform without it reads one folder.
+- **Left for the issues that build on this:** creating notes in a part
+  (new notes still go to the first folder), filter by part, links to
+  missing notes, and AI visibility per part. Images in the notes of a
+  further part are not found yet (the node view looks for them in the first
+  folder). A folder inside another (the first folder's own subfolder as a
+  further folder) is not supported.
+- **Tests:** `test/graph/notes_parts_test.dart`,
+  `test/folder/more_folders_test.dart`,
+  `test/settings/more_folders_settings_test.dart`,
+  `test/folder/desktop_folder_access_test.dart`.
+
 ## Recommended, not decided
 
 No recommendation is waiting for a decision. The comparison below is kept

@@ -21,6 +21,11 @@ notes, and it has an AI chat that works on the notes.
   start with the notes folder on the computer with Emacs (a setting), as
   in org-roam's own database, so the org-roam MCP server's queries work
   on it.
+- Several notes folders (for example company and private notes) can be
+  read into one graph: "Add notes folder" in "Folder and index". Links
+  between them work, each note knows its folder, an ID found in two
+  folders is reported, and each folder has its own notes folder on the
+  computer with Emacs.
 
 **Note view**
 - Notes as formatted Org, with tappable `id:` links (also to a heading),

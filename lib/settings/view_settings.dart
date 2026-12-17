@@ -11,6 +11,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:org_flutter/org_flutter.dart';
 import 'package:path_provider/path_provider.dart';
@@ -101,6 +102,7 @@ class ViewSettings {
     this.imageFolder = defaultImageFolder,
     this.emacsClient = '',
     this.emacsRoamDirectory = '',
+    this.emacsRoamDirectories = const {},
     this.followEmacs = true,
     this.checkForUpdates = true,
     this.includePreReleases = false,
@@ -171,6 +173,18 @@ class ViewSettings {
   /// see [databaseRoot] for what is used then.
   final String emacsRoamDirectory;
 
+  /// The same setting for each further notes folder (#334), by the
+  /// folder's URI. The first folder's is [emacsRoamDirectory], so a
+  /// setting saved before several folders keeps working. A folder without
+  /// an entry is not set.
+  final Map<String, String> emacsRoamDirectories;
+
+  /// The Emacs-side folder of the notes folder with the URI [uri]: the
+  /// first folder ([first]) uses [emacsRoamDirectory], the others their
+  /// entry in [emacsRoamDirectories]. Empty when not set.
+  String emacsRootOf(String uri, {required bool first}) =>
+      first ? emacsRoamDirectory : emacsRoamDirectories[uri] ?? '';
+
   /// Whether the graph follows the node at point in Emacs on the desktop
   /// (#117); on by default. Emacs sends nothing unless
   /// `roam-graph-follow-mode` is on there.
@@ -221,6 +235,7 @@ class ViewSettings {
     String? imageFolder,
     String? emacsClient,
     String? emacsRoamDirectory,
+    Map<String, String>? emacsRoamDirectories,
     bool? followEmacs,
     bool? checkForUpdates,
     bool? includePreReleases,
@@ -241,6 +256,8 @@ class ViewSettings {
         imageFolder: imageFolder ?? this.imageFolder,
         emacsClient: emacsClient ?? this.emacsClient,
         emacsRoamDirectory: emacsRoamDirectory ?? this.emacsRoamDirectory,
+        emacsRoamDirectories:
+            emacsRoamDirectories ?? this.emacsRoamDirectories,
         followEmacs: followEmacs ?? this.followEmacs,
         checkForUpdates: checkForUpdates ?? this.checkForUpdates,
         includePreReleases: includePreReleases ?? this.includePreReleases,
@@ -262,6 +279,8 @@ class ViewSettings {
         'imageFolder': imageFolder,
         'emacsClient': emacsClient,
         'emacsRoamDirectory': emacsRoamDirectory,
+        if (emacsRoamDirectories.isNotEmpty)
+          'emacsRoamDirectories': emacsRoamDirectories,
         'followEmacs': followEmacs,
         'checkForUpdates': checkForUpdates,
         'includePreReleases': includePreReleases,
@@ -322,6 +341,14 @@ class ViewSettings {
         final String folder => cleanRoot(folder) ?? '',
         _ => defaults.emacsRoamDirectory,
       },
+      emacsRoamDirectories: switch (json['emacsRoamDirectories']) {
+        final Map<Object?, Object?> folders => {
+            for (final MapEntry(:key, :value) in folders.entries)
+              if (key is String && value is String && cleanRoot(value) != null)
+                key: cleanRoot(value)!,
+          },
+        _ => defaults.emacsRoamDirectories,
+      },
       followEmacs: switch (json['followEmacs']) {
         final bool follow => follow,
         _ => defaults.followEmacs,
@@ -364,6 +391,7 @@ class ViewSettings {
       other.imageFolder == imageFolder &&
       other.emacsClient == emacsClient &&
       other.emacsRoamDirectory == emacsRoamDirectory &&
+      mapEquals(other.emacsRoamDirectories, emacsRoamDirectories) &&
       other.followEmacs == followEmacs &&
       other.checkForUpdates == checkForUpdates &&
       other.includePreReleases == includePreReleases &&
@@ -372,7 +400,10 @@ class ViewSettings {
   @override
   int get hashCode => Object.hash(sectionsOnOpen, graphShare, graphCollapsed,
       startLayout, lastLayout, theme, scripts, joinLines, _swipeHeadings,
-      imageFolder, emacsClient, emacsRoamDirectory, followEmacs,
+      imageFolder, emacsClient, emacsRoamDirectory,
+      Object.hashAllUnordered(
+          [for (final e in emacsRoamDirectories.entries) (e.key, e.value)]),
+      followEmacs,
       checkForUpdates, includePreReleases, keys);
 }
 
@@ -761,6 +792,31 @@ Future<void> _saveSettings(
       showErrorSnackBar(ScaffoldMessenger.of(context),
           'Could not save the setting: $e');
     }
+  }
+}
+
+/// Asks for "Notes folder on the computer with Emacs" (#303) of the further
+/// notes folder with the URI [folderUri] (#334), and saves it in
+/// [ViewSettings.emacsRoamDirectories]; empty removes the entry. As for
+/// the first folder, another value rebuilds the index.
+Future<void> chooseRoamDirectoryOfFolder(
+    BuildContext context, String folderUri) async {
+  final settings = ViewSettingsScope.read(context);
+  final chosen = await showDialog<String>(
+    context: context,
+    builder: (context) => _RoamDirectoryDialog(
+        initial: settings.emacsRoamDirectories[folderUri] ?? ''),
+  );
+  if (chosen != null && context.mounted) {
+    await _saveSettings(context, (s) {
+      final all = {...s.emacsRoamDirectories};
+      if (chosen.isEmpty) {
+        all.remove(folderUri);
+      } else {
+        all[folderUri] = chosen;
+      }
+      return s.copyWith(emacsRoamDirectories: all);
+    });
   }
 }
 

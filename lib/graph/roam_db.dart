@@ -12,6 +12,7 @@ library;
 import 'package:sqlite3/sqlite3.dart';
 
 import 'elisp.dart';
+import 'notes_parts.dart';
 import 'roam_graph.dart';
 
 /// org-roam's `org-roam-db-version`.
@@ -53,7 +54,10 @@ typedef StoredFile = ({String hash, int mtime});
 /// An org-roam database. [root] is the folder the stored paths start with;
 /// org-roam stores absolute paths.
 class RoamDatabase {
-  RoamDatabase._(this._db, this.root) {
+  RoamDatabase._(this._db, this.root)
+      : parts = decodeParts(root),
+        _byRootLength = [...decodeParts(root)]
+          ..sort((a, b) => b.root.length.compareTo(a.root.length)) {
     // org-roam's tables delete a file's rows by foreign key cascades.
     _db.execute('PRAGMA foreign_keys = ON');
     final exists = _db
@@ -121,7 +125,23 @@ class RoamDatabase {
       RoamDatabase._(sqlite3.openInMemory(), root);
 
   final Database _db;
+
+  /// The folder the stored paths start with. With several notes folders
+  /// (#334) it is the line [encodeParts] gives, which names every part's
+  /// root; [parts] has them.
   final String root;
+
+  /// The notes folders of the graph, the first one first (one part when
+  /// [root] is a plain folder).
+  final List<NotesPart> parts;
+
+  /// [parts], the longest root first: a file below two roots (one folder
+  /// inside the other) belongs to the inner one.
+  final List<NotesPart> _byRootLength;
+
+  /// The absolute path of the file at [path] (an app path), below the root
+  /// of its part, as the database stores it.
+  String absolutePath(String path) => _absolute(path);
 
   void close() => _db.dispose();
 
@@ -138,15 +158,18 @@ class RoamDatabase {
     }
   }
 
-  String _absolute(String path) => '$root/$path';
+  String _absolute(String path) => partOfPath(parts, path)!.absolute(path);
 
-  /// The path relative to [root] of a stored `file` value, or null if it is
-  /// not below [root].
+  /// The app path of a stored `file` value, or null if it is not below the
+  /// root of any part.
   String? _relative(Object? stored) {
     if (stored is! String) return null;
     final path = decodeElispString(stored);
-    final prefix = '$root/';
-    return path.startsWith(prefix) ? path.substring(prefix.length) : null;
+    for (final part in _byRootLength) {
+      final relative = part.relative(path);
+      if (relative != null) return relative;
+    }
+    return null;
   }
 
   /// The stored files, by path relative to [root].
@@ -353,7 +376,7 @@ class RoamDatabase {
           links: linksOfFile[path] ?? const [],
         ),
       ...extra,
-    ], duplicateIds: duplicateIds);
+    ], duplicateIds: duplicateIds, parts: parts);
   }
 
   /// Every row of every table, without the access and modification times,

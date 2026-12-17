@@ -18,7 +18,7 @@ import 'package:path_provider/path_provider.dart';
 import 'folder_access.dart';
 import 'org_files.dart';
 
-class DesktopFolderAccess implements FolderAccess {
+class DesktopFolderAccess implements FolderAccess, MoreFolders {
   const DesktopFolderAccess({this.statePath, this.pick});
 
   /// The file that remembers the chosen folder; by default `folder.json`
@@ -71,29 +71,88 @@ class DesktopFolderAccess implements FolderAccess {
   static String _unique() =>
       '${DateTime.now().microsecondsSinceEpoch}-${_counter++}';
 
-  @override
-  Future<ChosenFolder?> savedFolder() async {
+  /// The saved state: the first folder (`path`, as it always was, so a
+  /// state file from before several folders is read as it is) and the
+  /// further ones (`more`, #334). Nothing saved gives no folder.
+  Future<({String? path, List<String> more})> _saved() async {
     try {
       final file = await _state();
-      if (!await file.exists()) return null;
+      if (!await file.exists()) return (path: null, more: <String>[]);
       final json = jsonDecode(await file.readAsString());
-      final path = json is Map ? json['path'] : null;
-      return path is String && path.isNotEmpty ? _folder(path) : null;
+      if (json is! Map) return (path: null, more: <String>[]);
+      final path = json['path'];
+      final more = json['more'];
+      return (
+        path: path is String && path.isNotEmpty ? path : null,
+        more: [
+          if (more is List)
+            for (final item in more)
+              if (item is String && item.isNotEmpty) item,
+        ],
+      );
     } on Object {
-      return null;
+      return (path: null, more: <String>[]);
     }
+  }
+
+  Future<void> _save(String? path, List<String> more) async {
+    final file = await _state();
+    await file.parent.create(recursive: true);
+    await file.writeAsString(
+        jsonEncode({'path': ?path, if (more.isNotEmpty) 'more': more}),
+        flush: true);
+  }
+
+  Future<String?> _pickPath() async {
+    final path = await (pick ?? () => getDirectoryPath(
+          confirmButtonText: 'Use this folder',
+        ))();
+    return path == null || path.isEmpty ? null : path;
+  }
+
+  @override
+  Future<ChosenFolder?> savedFolder() async {
+    final path = (await _saved()).path;
+    return path == null ? null : _folder(path);
   }
 
   @override
   Future<ChosenFolder?> pickFolder() async {
-    final path = await (pick ?? () => getDirectoryPath(
-          confirmButtonText: 'Use this folder',
-        ))();
-    if (path == null || path.isEmpty) return null;
-    final file = await _state();
-    await file.parent.create(recursive: true);
-    await file.writeAsString(jsonEncode({'path': path}), flush: true);
+    final path = await _pickPath();
+    if (path == null) return null;
+    // The further folders stay; a folder already among them is the first
+    // now, not both.
+    final saved = await _saved();
+    await _save(path, [
+      for (final other in saved.more)
+        if (other != path) other,
+    ]);
     return _folder(path);
+  }
+
+  @override
+  Future<List<ChosenFolder>> savedMoreFolders() async =>
+      [for (final path in (await _saved()).more) _folder(path)];
+
+  @override
+  Future<ChosenFolder?> addFolder() async {
+    final path = await _pickPath();
+    if (path == null) return null;
+    final saved = await _saved();
+    // The same folder twice would be the same notes twice.
+    if (path != saved.path && !saved.more.contains(path)) {
+      await _save(saved.path, [...saved.more, path]);
+    }
+    return _folder(path);
+  }
+
+  @override
+  Future<void> removeFolder(String uri) async {
+    final saved = await _saved();
+    await _save(saved.path, [
+      for (final other in saved.more)
+        if (other != uri) other,
+    ]);
   }
 
   @override
