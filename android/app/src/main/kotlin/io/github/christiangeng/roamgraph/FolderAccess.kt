@@ -36,7 +36,10 @@ import java.util.concurrent.Executors
  *   notes folders of the graph (#334), in the order they were added
  * - addFolder() -> {uri, name, hasAccess, canWrite} of the folder the user
  *   picked and added to the further folders, or null if cancelled. The
- *   first folder and the others keep their access.
+ *   first folder and the others keep their access. Error "overlaps" if the
+ *   folder is inside one of the graph's folders or contains one; the same
+ *   folder again is not an error and changes nothing. pickFolder() gives
+ *   the same error for a folder that overlaps a further folder.
  * - removeFolder({uri}) -> true; the folder is no longer one of the further
  *   folders and its access is given back
  * - listFiles({uri, skipDirs}) -> [{path, uri, directory, modified, size}]
@@ -78,6 +81,12 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
     companion object {
         const val CHANNEL = "roam_graph/folder"
         private const val REQUEST_PICK = 4201
+
+        // Adding a further folder (#334) has its own request code: Android
+        // gives it back with the result, also to a FolderAccess made after
+        // the activity was recreated, so an add never replaces the first
+        // folder.
+        private const val REQUEST_ADD = 4202
         private const val PREFS = "folder_access"
         private const val KEY_URI = "tree_uri"
 
@@ -92,13 +101,22 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
             Thread(task, "roam-graph-folder-scan").apply { isDaemon = true }
         }
         private val mainThread = Handler(Looper.getMainLooper())
+
+        /**
+         * Whether the folders with the tree document IDs [a] and [b] (as
+         * `primary:Notes` and `primary:Notes/private`) are the same or one
+         * is inside the other. A root (`primary:`) contains every folder of
+         * its storage.
+         */
+        fun treeIdsOverlap(a: String, b: String): Boolean {
+            fun inside(inner: String, outer: String): Boolean =
+                inner.startsWith(if (outer.endsWith(":") || outer.endsWith("/")) outer else "$outer/")
+            return a == b || inside(a, b) || inside(b, a)
+        }
     }
 
     private val prefs get() = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private var pendingPick: MethodChannel.Result? = null
-
-    /** True while the open picker adds a further folder (#334) instead of choosing the first. */
-    private var pendingAdd = false
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
@@ -348,13 +366,40 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         result.success(true)
     }
 
+    /**
+     * Whether the trees [a] and [b] are the same folder or one is inside the
+     * other (#334): two such folders would give the same notes twice. Only
+     * folders of the same provider can overlap.
+     */
+    private fun overlaps(a: Uri, b: Uri): Boolean {
+        if (a.authority != b.authority) return false
+        return try {
+            treeIdsOverlap(DocumentsContract.getTreeDocumentId(a), DocumentsContract.getTreeDocumentId(b))
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    /**
+     * The message for [uri] if it overlaps one of [others] (other than
+     * itself), else null.
+     */
+    private fun overlapMessage(uri: Uri, others: List<String>): String? {
+        val other = others.firstOrNull { it != uri.toString() && overlaps(uri, Uri.parse(it)) }
+            ?: return null
+        // Names from the document IDs: the new folder has no persisted
+        // permission yet.
+        val name = displayName(uri, false)
+        val otherName = displayName(Uri.parse(other), false)
+        return "$name is inside $otherName or contains it. Choose folders that are not inside each other."
+    }
+
     private fun pickFolder(result: MethodChannel.Result, add: Boolean = false) {
         if (pendingPick != null) {
             result.error("busy", "The folder picker is already open", null)
             return
         }
         pendingPick = result
-        pendingAdd = add
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
             Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
@@ -362,7 +407,7 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         )
         try {
             @Suppress("DEPRECATION")
-            activity.startActivityForResult(intent, REQUEST_PICK)
+            activity.startActivityForResult(intent, if (add) REQUEST_ADD else REQUEST_PICK)
         } catch (e: Exception) {
             pendingPick = null
             result.error("no_picker", e.message, null)
@@ -375,18 +420,31 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
      * If Android recreated the activity while the picker was open, the Dart
      * call that opened it is gone (no pending result). The choice is still
      * taken and saved; the Dart side reads it with savedFolder() when the
-     * app resumes.
+     * app resumes. Whether the picker added a further folder or chose the
+     * first one is told by the request code, which survives the
+     * recreation (#334).
      */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != REQUEST_PICK) return false
+        if (requestCode != REQUEST_PICK && requestCode != REQUEST_ADD) return false
+        val add = requestCode == REQUEST_ADD
         val result = pendingPick
         pendingPick = null
-        val add = pendingAdd
-        pendingAdd = false
 
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null) {
             result?.success(null)
+            return true
+        }
+        // A folder inside another of the graph's folders, or containing
+        // one, is refused before any permission is taken (#334). Choosing
+        // the first folder compares it with the further ones only: it
+        // replaces the first.
+        val overlap = overlapMessage(
+            uri,
+            if (add) listOfNotNull(prefs.getString(KEY_URI, null)) + moreUris() else moreUris(),
+        )
+        if (overlap != null) {
+            result?.error("overlaps", overlap, null)
             return true
         }
         val resolver = activity.contentResolver

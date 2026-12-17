@@ -95,12 +95,63 @@ class DesktopFolderAccess implements FolderAccess, MoreFolders {
     }
   }
 
+  /// Writes the state: to a new file first, which then replaces the old
+  /// one, so a write that stops half way leaves the old state.
   Future<void> _save(String? path, List<String> more) async {
     final file = await _state();
     await file.parent.create(recursive: true);
-    await file.writeAsString(
+    final temp = File('${file.path}.${_unique()}.tmp');
+    await temp.writeAsString(
         jsonEncode({'path': ?path, if (more.isNotEmpty) 'more': more}),
         flush: true);
+    await temp.rename(file.path);
+  }
+
+  /// The last change of the saved folders; each change waits for it.
+  static Future<void> _lastChange = Future.value();
+
+  /// Runs [change] (read the state, change it, write it) after every
+  /// change started before it, so two quick changes, such as two removes,
+  /// do not undo each other.
+  static Future<T> _serially<T>(Future<T> Function() change) {
+    final result = _lastChange.then((_) => change());
+    _lastChange = result.then((_) {}, onError: (_) {});
+    return result;
+  }
+
+  /// [path] for comparing folders: slashes, no slash at the end, and on
+  /// Windows in lower case.
+  static String _comparable(String path) {
+    var clean = Directory(path).absolute.path.replaceAll('\\', '/');
+    while (clean.length > 1 && clean.endsWith('/')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    return Platform.isWindows ? clean.toLowerCase() : clean;
+  }
+
+  /// Whether the folders [a] and [b] are the same or one is inside the
+  /// other (#334).
+  static bool overlaps(String a, String b) {
+    final x = _comparable(a);
+    final y = _comparable(b);
+    bool inside(String inner, String outer) =>
+        inner.startsWith(outer.endsWith('/') ? outer : '$outer/');
+    return x == y || inside(x, y) || inside(y, x);
+  }
+
+  /// Refuses [path] if it is inside one of [others] or contains one
+  /// (#334): the notes would be read twice. The same folder is not
+  /// refused.
+  static void _refuseOverlap(String path, Iterable<String> others) {
+    for (final other in others) {
+      if (other != path && overlaps(path, other)) {
+        throw PlatformException(
+          code: 'overlaps',
+          message: '${_name(path)} is inside ${_name(other)} or contains '
+              'it. Choose folders that are not inside each other.',
+        );
+      }
+    }
   }
 
   Future<String?> _pickPath() async {
@@ -121,13 +172,17 @@ class DesktopFolderAccess implements FolderAccess, MoreFolders {
     final path = await _pickPath();
     if (path == null) return null;
     // The further folders stay; a folder already among them is the first
-    // now, not both.
-    final saved = await _saved();
-    await _save(path, [
-      for (final other in saved.more)
-        if (other != path) other,
-    ]);
-    return _folder(path);
+    // now, not both. A folder inside one of them, or containing one, is
+    // refused.
+    return _serially(() async {
+      final saved = await _saved();
+      _refuseOverlap(path, saved.more);
+      await _save(path, [
+        for (final other in saved.more)
+          if (other != path) other,
+      ]);
+      return _folder(path);
+    });
   }
 
   @override
@@ -138,22 +193,26 @@ class DesktopFolderAccess implements FolderAccess, MoreFolders {
   Future<ChosenFolder?> addFolder() async {
     final path = await _pickPath();
     if (path == null) return null;
-    final saved = await _saved();
-    // The same folder twice would be the same notes twice.
-    if (path != saved.path && !saved.more.contains(path)) {
-      await _save(saved.path, [...saved.more, path]);
-    }
-    return _folder(path);
+    return _serially(() async {
+      final saved = await _saved();
+      // The same folder twice, or one inside another, would be the same
+      // notes twice.
+      _refuseOverlap(path, [?saved.path, ...saved.more]);
+      if (path != saved.path && !saved.more.contains(path)) {
+        await _save(saved.path, [...saved.more, path]);
+      }
+      return _folder(path);
+    });
   }
 
   @override
-  Future<void> removeFolder(String uri) async {
-    final saved = await _saved();
-    await _save(saved.path, [
-      for (final other in saved.more)
-        if (other != uri) other,
-    ]);
-  }
+  Future<void> removeFolder(String uri) => _serially(() async {
+        final saved = await _saved();
+        await _save(saved.path, [
+          for (final other in saved.more)
+            if (other != uri) other,
+        ]);
+      });
 
   @override
   Future<List<FolderFile>> listFiles(ChosenFolder folder) async {

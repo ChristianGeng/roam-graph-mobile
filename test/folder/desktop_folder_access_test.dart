@@ -94,6 +94,44 @@ void main() {
       await pickOf(second.path).pickFolder();
       expect(await again.savedMoreFolders(), isEmpty);
     });
+
+    test('a folder inside another of the graph, or containing one, is '
+        'refused', () async {
+      await access.pickFolder();
+      await pickOf(second.path).addFolder();
+      Matcher refused() => throwsA(isA<PlatformException>()
+          .having((e) => e.code, 'code', 'overlaps'));
+      // Inside the first folder, and inside a further one.
+      await expectLater(
+          pickOf('${dir.path}${sep}roam').addFolder(), refused());
+      Directory('${second.path}${sep}inner').createSync();
+      await expectLater(
+          pickOf('${second.path}${sep}inner').addFolder(), refused());
+      // Containing a further folder, also as the first folder.
+      await expectLater(pickOf(second.parent.path).addFolder(), refused());
+      await expectLater(pickOf(second.parent.path).pickFolder(), refused());
+      final again = DesktopFolderAccess(statePath: statePath);
+      expect((await again.savedFolder())!.uri, dir.path);
+      expect([for (final f in await again.savedMoreFolders()) f.uri],
+          [second.path]);
+      expect(DesktopFolderAccess.overlaps('/a/b', '/a/bc'), isFalse);
+      expect(DesktopFolderAccess.overlaps('/a/b/', '/a/b'), isTrue);
+    });
+
+    test('two removes at once both stay removed', () async {
+      await access.pickFolder();
+      final third = Directory.systemTemp.createTempSync('roam-desktop-third');
+      addTearDown(() => third.deleteSync(recursive: true));
+      await pickOf(second.path).addFolder();
+      await pickOf(third.path).addFolder();
+      final again = DesktopFolderAccess(statePath: statePath);
+      await Future.wait([
+        again.removeFolder(second.path),
+        again.removeFolder(third.path),
+      ]);
+      expect(await again.savedMoreFolders(), isEmpty);
+      expect((await again.savedFolder())!.uri, dir.path);
+    });
   });
 
   test('lists files with paths from the folder, without Syncthing\'s',

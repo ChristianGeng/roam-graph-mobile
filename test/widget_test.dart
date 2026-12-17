@@ -348,6 +348,7 @@ Future<TestGraphIndex> start(
       graphScreen: (graph, readNote, openElsewhere, writer, files, folder) {
         lastWriter = writer;
         lastGraph = graph;
+        lastFiles = files;
         return GraphScreen(
         graph: graph,
         readNote: readNote,
@@ -370,6 +371,9 @@ NoteWriter? lastWriter;
 
 /// The graph the folder screen gave the graph view last.
 ValueListenable<RoamGraph>? lastGraph;
+
+/// The note files the folder screen gave the graph view last.
+NoteFiles? lastFiles;
 
 /// The value shown for one count, or null if it is not shown.
 String? stat(WidgetTester tester, String key) {

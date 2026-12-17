@@ -11,7 +11,7 @@ each entry.
 ## 2026-12-17: Several notes folders in one graph ([#335](https://github.com/ChristianGeng/roam-graph-mobile/pull/335))
 
 - Added: "Add notes folder" in "Folder and index" reads another folder (for example the private notes) into the same graph. Links across folders work, each note records its folder, and an ID found in two folders is reported. "Notes folder on the computer with Emacs" can be set for each further folder there.
-- Changed: the folder chosen so far stays the first folder; nothing has to be set again. Closes #334.
+- Changed: the folder chosen so far stays the first folder; nothing has to be set again. A folder inside another of the graph's folders, or an Emacs folder inside another folder's, is refused with a message. A folder that cannot be read is named in "Folder and index" and can be removed there; the others are still read. Closes #334.
 
 ## 2026-11-27: A LaTeX tag in the middle of an align row is drawn at the row's end ([#325](https://github.com/ChristianGeng/roam-graph-mobile/pull/325))
 

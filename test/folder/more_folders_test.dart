@@ -1,5 +1,13 @@
+import 'dart:convert';
+import 'dart:io' show FileSystemException;
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:roam_graph_mobile/edit/note_editor.dart';
+import 'package:roam_graph_mobile/edit/unsaved_text.dart';
 import 'package:roam_graph_mobile/folder/folder_access.dart';
+import 'package:roam_graph_mobile/graph/indexer.dart' as indexer;
+import 'package:roam_graph_mobile/graph/roam_db.dart';
 import 'package:roam_graph_mobile/graph/notes_parts.dart';
 import 'package:roam_graph_mobile/folder/more_parts.dart';
 import 'package:roam_graph_mobile/folder/org_files.dart';
@@ -8,10 +16,11 @@ import 'package:roam_graph_mobile/settings/view_settings.dart';
 import '../widget_test.dart';
 
 const privateFolder = ChosenFolder(
-    uri: 'content://tree/private',
-    name: 'org-private',
-    hasAccess: true,
-    canWrite: true);
+  uri: 'content://tree/private',
+  name: 'org-private',
+  hasAccess: true,
+  canWrite: true,
+);
 
 /// A [FakeFolderAccess] with a second notes folder, as the phone has it
 /// (#334).
@@ -34,9 +43,38 @@ class FakeTwoFolders extends FakeFolderAccess implements MoreFolders {
   /// What the picker gives for a further folder.
   ChosenFolder? picked2;
 
+  /// What listing the second folder throws, if anything.
+  Object? privateListError;
+
+  /// How often the picker for a further folder was opened.
+  int addCalls = 0;
+
+  /// The files of further folders other than [privateFolder], by URI.
+  Map<String, List<FolderFile>> otherFiles = {};
+
+  /// Texts by file URI, before [texts]: for notes whose app path changes.
+  Map<String, String> uriTexts = {};
+
+  @override
+  Future<List<Uint8List?>> readFiles(List<FolderFile> files) async {
+    final byPath = await super.readFiles(files);
+    return [
+      for (var i = 0; i < files.length; i++)
+        if (uriTexts[files[i].uri] case final text?)
+          utf8.encode(text)
+        else
+          byPath[i],
+    ];
+  }
+
   @override
   Future<List<FolderFile>> listFiles(ChosenFolder folder) {
-    if (folder.uri == privateFolder.uri) return Future.value(privateFiles);
+    if (folder.uri == privateFolder.uri) {
+      final error = privateListError;
+      if (error != null) return Future.error(error);
+      return Future.value(privateFiles);
+    }
+    if (otherFiles[folder.uri] case final files?) return Future.value(files);
     return super.listFiles(folder);
   }
 
@@ -45,9 +83,49 @@ class FakeTwoFolders extends FakeFolderAccess implements MoreFolders {
 
   @override
   Future<ChosenFolder?> addFolder() async {
+    addCalls++;
     final added = picked2;
-    if (added != null) more = [...more, added];
+    if (added != null && !more.any((f) => f.uri == added.uri)) {
+      more = [...more, added];
+    }
     return added;
+  }
+
+  /// A replace of a file of the second folder: its text is in [texts]
+  /// under its app path, which ends with its path in the folder.
+  @override
+  Future<String> replaceFile(
+    String dir,
+    String name,
+    String uri, {
+    required String expected,
+    required Uint8List bytes,
+  }) async {
+    final file = privateFiles.where((f) => f.uri == uri).firstOrNull;
+    if (file == null) {
+      return super.replaceFile(
+        dir,
+        name,
+        uri,
+        expected: expected,
+        bytes: bytes,
+      );
+    }
+    final key = texts.keys.firstWhere(
+      (k) => k.startsWith('@') && k.endsWith('/${file.path}'),
+    );
+    if (contentHash(utf8.encode(texts[key]!)) != expected) {
+      throw PlatformException(code: 'changed', message: '$name changed');
+    }
+    replaced.add((dir, name));
+    texts = {...texts, key: utf8.decode(bytes)};
+    privateFiles = [
+      for (final f in privateFiles)
+        f.uri == uri
+            ? FolderFile(path: f.path, uri: f.uri, modified: f.modified + 1)
+            : f,
+    ];
+    return uri;
   }
 
   @override
@@ -60,15 +138,16 @@ class FakeTwoFolders extends FakeFolderAccess implements MoreFolders {
 }
 
 List<FolderFile> privateNotes() => [
-      const FolderFile(path: 'p.org', uri: 'content://p', modified: 1),
-      const FolderFile(path: 'daily', uri: 'content://pd', isDirectory: true),
-      const FolderFile(path: 'daily/x.org', uri: 'content://x', modified: 1),
-    ];
+  const FolderFile(path: 'p.org', uri: 'content://p', modified: 1),
+  const FolderFile(path: 'daily', uri: 'content://pd', isDirectory: true),
+  const FolderFile(path: 'daily/x.org', uri: 'content://x', modified: 1),
+];
 
 /// A private note that links to the work note `a`, and one that nothing
 /// links to.
 const privateTexts = {
-  '@org-private/p.org': ':PROPERTIES:\n:ID: p\n:END:\n#+title: P\n'
+  '@org-private/p.org':
+      ':PROPERTIES:\n:ID: p\n:END:\n#+title: P\n'
       '[[id:a][to a]]\n',
 };
 
@@ -79,8 +158,9 @@ void main() {
       expect(foldersKey(['a', 'b']), '["a","b"]');
     });
 
-    testWidgets('the notes of both folders are in one graph, a link crosses',
-        (tester) async {
+    testWidgets('the notes of both folders are in one graph, a link crosses', (
+      tester,
+    ) async {
       final access = FakeTwoFolders(
         saved: org,
         files: someFiles(),
@@ -91,8 +171,10 @@ void main() {
       final index = await start(tester, access);
 
       // a, b and p; the journal of the second folder stays out.
-      expect(index.db.storedFiles().keys,
-          unorderedEquals(['a.org', 'b.org', '@org-private/p.org']));
+      expect(
+        index.db.storedFiles().keys,
+        unorderedEquals(['a.org', 'b.org', '@org-private/p.org']),
+      );
       final graph = lastGraph!.value;
       expect(graph.nodes.containsKey('p'), isTrue);
       expect(graph.partOf('@org-private/p.org')!.name, 'org-private');
@@ -101,8 +183,10 @@ void main() {
       expect(graph.links.any((l) => l.source == 'p' && l.dest == 'a'), isTrue);
       expect(graph.danglingLinks.where((l) => l.source == 'p'), isEmpty);
       // The Emacs paths of the folders: not set, so each folder's own.
-      expect(index.db.parts.map((p) => p.root),
-          ['/notes/org/roam', '/notes/org-private']);
+      expect(index.db.parts.map((p) => p.root), [
+        '/notes/org/roam',
+        '/notes/org-private',
+      ]);
     });
 
     testWidgets('the Emacs folder is set for each folder', (tester) async {
@@ -116,13 +200,17 @@ void main() {
       final index = await start(
         tester,
         access,
-        viewSettings: MemoryViewSettingsStore(const ViewSettings(
-          emacsRoamDirectory: '/emacs/org/roam',
-          emacsRoamDirectories: {'content://tree/private': '/emacs/private'},
-        )),
+        viewSettings: MemoryViewSettingsStore(
+          const ViewSettings(
+            emacsRoamDirectory: '/emacs/org/roam',
+            emacsRoamDirectories: {'content://tree/private': '/emacs/private'},
+          ),
+        ),
       );
-      expect(index.db.parts.map((p) => p.root),
-          ['/emacs/org/roam', '/emacs/private']);
+      expect(index.db.parts.map((p) => p.root), [
+        '/emacs/org/roam',
+        '/emacs/private',
+      ]);
       expect(index.rebuilds, 1);
     });
 
@@ -140,12 +228,15 @@ void main() {
       await start(tester, access);
       final graph = lastGraph!.value;
       expect(graph.duplicateIds.keys, contains('a'));
-      expect(graph.duplicateIds['a'],
-          unorderedEquals(['a.org', '@org-private/p.org']));
+      expect(
+        graph.duplicateIds['a'],
+        unorderedEquals(['a.org', '@org-private/p.org']),
+      );
     });
 
-    testWidgets('a folder added later is scanned, and removed again',
-        (tester) async {
+    testWidgets('a folder added later is scanned, and removed again', (
+      tester,
+    ) async {
       final access = FakeTwoFolders(
         saved: org,
         files: someFiles(),
@@ -159,8 +250,10 @@ void main() {
       await openFolderSheet(tester);
       await tapText(tester, 'Add notes folder');
       await tester.pumpAndSettle();
-      expect(index.db.storedFiles().keys,
-          unorderedEquals(['a.org', 'b.org', '@org-private/p.org']));
+      expect(
+        index.db.storedFiles().keys,
+        unorderedEquals(['a.org', 'b.org', '@org-private/p.org']),
+      );
 
       // The sheet stays open over the scan.
       await tapText(tester, 'Remove');
@@ -177,7 +270,10 @@ void main() {
         texts: someTexts,
         more: [
           const ChosenFolder(
-              uri: 'content://tree/gone', name: 'gone', hasAccess: false),
+            uri: 'content://tree/gone',
+            name: 'gone',
+            hasAccess: false,
+          ),
         ],
       );
       final index = await start(tester, access);
@@ -187,9 +283,506 @@ void main() {
     });
   });
 
+  group('review round 1 of #335', () {
+    tearDown(() => UnsavedText.mark(_editor, false));
+
+    testWidgets('a note of the first folder under @<name>/ keeps its path '
+        'when a folder of that name is added', (tester) async {
+      final access = FakeTwoFolders(
+        saved: org,
+        files: [
+          ...someFiles(),
+          const FolderFile(
+            path: 'roam/@org-private',
+            uri: 'content://pa',
+            isDirectory: true,
+          ),
+          const FolderFile(
+            path: 'roam/@org-private/p.org',
+            uri: 'content://pp',
+            modified: 1,
+          ),
+        ],
+        texts: {
+          ...someTexts,
+          'roam/@org-private/p.org':
+              ':PROPERTIES:\n:ID: mine\n:END:\n#+title: Mine\n',
+          '@org-private 2/p.org': ':PROPERTIES:\n:ID: p\n:END:\n#+title: P\n',
+        },
+        more: [privateFolder],
+        privateFiles: privateNotes(),
+      );
+      final index = await start(tester, access);
+      final graph = lastGraph!.value;
+      // Both notes, each in its own folder.
+      expect(graph.nodes['mine']!.file, '@org-private/p.org');
+      expect(graph.nodes['p']!.file, '@org-private 2/p.org');
+      expect(graph.partOf('@org-private/p.org')!.name, 'org');
+      expect(graph.partOf('@org-private 2/p.org')!.name, 'org-private');
+      expect(
+        index.db.storedFiles().keys,
+        containsAll(['@org-private/p.org', '@org-private 2/p.org']),
+      );
+    });
+
+    testWidgets('an edit of a first-folder note under @<name>/ is written '
+        'in its own directory', (tester) async {
+      // The chosen folder is roam/ itself, so its directories have the
+      // same paths as the notes.
+      const roam = ChosenFolder(
+        uri: 'content://tree/roam',
+        name: 'roam',
+        hasAccess: true,
+        canWrite: true,
+      );
+      const clients = ChosenFolder(
+        uri: 'content://tree/clients',
+        name: 'clients',
+        hasAccess: true,
+        canWrite: true,
+      );
+      final access =
+          FakeTwoFolders(
+              saved: roam,
+              files: [
+                const FolderFile(
+                  path: '@clients',
+                  uri: 'content://pc',
+                  isDirectory: true,
+                ),
+                const FolderFile(
+                  path: '@clients/work.org',
+                  uri: 'content://w',
+                  modified: 1,
+                ),
+              ],
+              texts: {
+                '@clients/work.org':
+                    ':PROPERTIES:\n:ID: w\n:END:\n#+title: W\n',
+              },
+              more: [clients],
+            )
+            ..otherFiles = {
+              clients.uri: [
+                const FolderFile(
+                  path: 'other.org',
+                  uri: 'content://o',
+                  modified: 1,
+                ),
+              ],
+            };
+      await start(tester, access);
+      final store = lastWriter!.editor!.store;
+      final base = await store.read('@clients/work.org');
+      final result = await store.replace(
+        '@clients/work.org',
+        base!,
+        '${base.text}more\n',
+      );
+      expect(result, isA<Saved>());
+      expect(access.replaced.single, ('content://pc', 'work.org'));
+    });
+
+    testWidgets('an unreadable desktop folder (FileSystemException) is named, '
+        'the rest is indexed and it can be removed', (tester) async {
+      final access =
+          FakeTwoFolders(
+              saved: org,
+              files: someFiles(),
+              texts: someTexts,
+              more: [privateFolder],
+              privateFiles: privateNotes(),
+            )
+            ..privateListError = const FileSystemException(
+              'Directory listing failed',
+              '/p/secret',
+            );
+      final index = await start(tester, access);
+      expect(index.db.storedFiles().keys, unorderedEquals(['a.org', 'b.org']));
+      await openFolderSheet(tester);
+      expect(find.textContaining('Not read: org-private'), findsOneWidget);
+      expect(find.textContaining('/p/secret'), findsOneWidget);
+      await tapText(tester, 'Remove');
+      await tester.pumpAndSettle();
+      expect(access.more, isEmpty);
+      expect(find.textContaining('Not read: org-private'), findsNothing);
+    });
+
+    testWidgets('a note of a writable further folder can be edited when the '
+        'first folder is read-only', (tester) async {
+      final access = FakeTwoFolders(
+        saved: org, // read-only
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: [privateFolder],
+        privateFiles: privateNotes(),
+      );
+      await start(tester, access);
+      final store = lastWriter!.editor!.store;
+      final base = await store.read('@org-private/p.org');
+      final result = await store.replace(
+        '@org-private/p.org',
+        base!,
+        '${base.text}x\n',
+      );
+      expect(result, isA<Saved>());
+      expect(access.replaced.single, (privateFolder.uri, 'p.org'));
+    });
+
+    testWidgets('a read-only further folder refuses the edit, and "choose it '
+        'again" picks that folder', (tester) async {
+      const readOnly = ChosenFolder(
+        uri: 'content://tree/private',
+        name: 'org-private',
+        hasAccess: true,
+      );
+      final access = FakeTwoFolders(
+        saved: writableOrg,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: [readOnly],
+        privateFiles: privateNotes(),
+        picked2: privateFolder,
+      );
+      await start(tester, access);
+      final store = lastWriter!.editor!.store;
+      final base = await store.read('@org-private/p.org');
+      expect(
+        await store.replace('@org-private/p.org', base!, 'x'),
+        isA<NoWriteAccessToEdit>(),
+      );
+      expect(
+        await store.delete('@org-private/p.org', base),
+        isA<NoWriteAccessToEdit>(),
+      );
+      await lastWriter!.allowWriting();
+      await tester.pumpAndSettle();
+      expect(access.addCalls, 1);
+      expect(access.pickCalls, 0);
+      // A first-folder note is still writable.
+      final a = await store.read('a.org');
+      expect(await store.replace('a.org', a!, '${a.text}x\n'), isA<Saved>());
+    });
+
+    testWidgets('the edit history of a further folder\'s note is keyed by '
+        'that folder, the first folder\'s as before', (tester) async {
+      const work = ChosenFolder(
+        uri: 'content://tree/work-notes',
+        name: 'notes',
+        hasAccess: true,
+        canWrite: true,
+      );
+      const personal = ChosenFolder(
+        uri: 'content://tree/personal-notes',
+        name: 'notes',
+        hasAccess: true,
+        canWrite: true,
+      );
+      final access =
+          FakeTwoFolders(
+              saved: org,
+              files: someFiles(),
+              texts: someTexts,
+              more: [work, personal],
+            )
+            ..uriTexts = {
+              'content://wa': ':PROPERTIES:\n:ID: w\n:END:\n#+title: W\n',
+              'content://pa': ':PROPERTIES:\n:ID: p\n:END:\n#+title: P\n',
+            }
+            ..otherFiles = {
+              work.uri: [
+                const FolderFile(
+                  path: 'agenda.org',
+                  uri: 'content://wa',
+                  modified: 1,
+                ),
+              ],
+              personal.uri: [
+                const FolderFile(
+                  path: 'agenda.org',
+                  uri: 'content://pa',
+                  modified: 1,
+                ),
+              ],
+            };
+      await start(tester, access);
+      final store = lastWriter!.editor!.store;
+      expect(store.historyKey('a.org'), 'content://tree/org\na.org');
+      expect(store.historyKey(''), 'content://tree/org\n');
+      expect(
+        store.historyKey('@notes/agenda.org'),
+        'content://tree/work-notes\nagenda.org',
+      );
+      final personalKey = store.historyKey('@notes 2/agenda.org');
+      expect(personalKey, 'content://tree/personal-notes\nagenda.org');
+
+      // Without the work folder, the personal one takes its prefix; its
+      // notes keep their history.
+      await openFolderSheet(tester);
+      await tester.ensureVisible(find.text('Remove').first);
+      await tester.tap(find.text('Remove').first);
+      await tester.pumpAndSettle();
+      expect(lastGraph!.value.nodes['p']!.file, '@notes/agenda.org');
+      expect(store.historyKey('@notes/agenda.org'), personalKey);
+    });
+
+    testWidgets('a further folder that cannot be listed for a moment keeps '
+        'the index of the others', (tester) async {
+      final access = FakeTwoFolders(
+        saved: org,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: [privateFolder],
+        privateFiles: privateNotes(),
+      );
+      final index = await start(tester, access);
+      expect(index.rebuilds, 1);
+      final read = access.readPaths.length;
+
+      access.privateListError = PlatformException(code: 'gone');
+      await openFolderSheet(tester);
+      await tapText(tester, 'Scan again');
+      await tester.pumpAndSettle();
+      // Not rebuilt: the first folder's notes were not read again (the
+      // node on show may be read for the view).
+      expect(index.rebuilds, 1);
+      expect(access.readPaths.sublist(read), isNot(contains('roam/b.org')));
+      expect(index.db.storedFiles().keys, unorderedEquals(['a.org', 'b.org']));
+      expect(find.textContaining('Not read: org-private'), findsOneWidget);
+
+      // Back: only its own notes are read.
+      final before = access.readPaths.length;
+      access.privateListError = null;
+      await tapText(tester, 'Scan again');
+      await tester.pumpAndSettle();
+      expect(index.rebuilds, 1);
+      expect(access.readPaths.sublist(before), contains('@org-private/p.org'));
+      expect(access.readPaths.sublist(before), isNot(contains('roam/b.org')));
+      expect(
+        index.db.storedFiles().keys,
+        unorderedEquals(['a.org', 'b.org', '@org-private/p.org']),
+      );
+    });
+
+    testWidgets('a further folder whose Emacs folder is inside the first '
+        'one\'s is not read, and the first folder keeps its notes', (
+      tester,
+    ) async {
+      final access = FakeTwoFolders(
+        saved: org,
+        files: [
+          ...someFiles(),
+          const FolderFile(
+            path: 'roam/private',
+            uri: 'content://rp',
+            isDirectory: true,
+          ),
+          const FolderFile(
+            path: 'roam/private/x.org',
+            uri: 'content://rx',
+            modified: 1,
+          ),
+        ],
+        texts: {
+          ...someTexts,
+          ...privateTexts,
+          'roam/private/x.org': ':PROPERTIES:\n:ID: x\n:END:\n#+title: X\n',
+        },
+        more: [privateFolder],
+        privateFiles: privateNotes(),
+      );
+      final index = await start(
+        tester,
+        access,
+        viewSettings: MemoryViewSettingsStore(
+          const ViewSettings(
+            emacsRoamDirectory: '/emacs/org',
+            emacsRoamDirectories: {
+              'content://tree/private': '/emacs/org/private',
+            },
+          ),
+        ),
+      );
+      expect(lastGraph!.value.nodes['x']!.file, 'private/x.org');
+      expect(index.db.parts.map((p) => p.root), ['/emacs/org']);
+      await openFolderSheet(tester);
+      expect(find.textContaining('Not read: org-private'), findsOneWidget);
+      expect(find.textContaining('overlaps /emacs/org'), findsOneWidget);
+    });
+
+    testWidgets('an image in a note of a further folder is found in that '
+        'folder', (tester) async {
+      final access = FakeTwoFolders(
+        saved: org,
+        files: [
+          ...someFiles(),
+          const FolderFile(path: 'roam/img/a.png', uri: 'content://first-a'),
+        ],
+        texts: {...someTexts, ...privateTexts},
+        more: [privateFolder],
+        privateFiles: [
+          ...privateNotes(),
+          const FolderFile(path: 'img/a.png', uri: 'content://private-a'),
+        ],
+      );
+      await start(tester, access);
+      final files = lastFiles!;
+      expect(files.reaches('@org-private/img/a.png'), isTrue);
+      expect(files.find('@org-private/img/a.png')!.uri, 'content://private-a');
+      expect(files.find('img/a.png')!.uri, 'content://first-a');
+    });
+
+    testWidgets('no folder is added or removed while an editor has text not '
+        'saved', (tester) async {
+      final access = FakeTwoFolders(
+        saved: org,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        privateFiles: privateNotes(),
+        picked2: privateFolder,
+      );
+      await start(tester, access);
+      UnsavedText.mark(_editor, true);
+      await openFolderSheet(tester);
+      await tapText(tester, 'Add notes folder');
+      await tester.pumpAndSettle();
+      expect(access.addCalls, 0);
+      expect(access.more, isEmpty);
+      expect(find.textContaining('not saved yet'), findsOneWidget);
+    });
+
+    testWidgets('a folder inside another is refused with a message, the '
+        'graph stays', (tester) async {
+      final access = _RefusingFolders(
+        saved: org,
+        files: someFiles(),
+        texts: someTexts,
+      );
+      await start(tester, access);
+      await openFolderSheet(tester);
+      await tapText(tester, 'Add notes folder');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('is inside org'), findsOneWidget);
+      // Not a failed scan: the sheet and the graph stay.
+      expect(find.text('Try again'), findsNothing);
+      expect(find.text('Add notes folder'), findsOneWidget);
+      expect(lastGraph!.value.nodes.keys, containsAll(['a', 'b']));
+    });
+
+    testWidgets('removing a further folder forgets its Emacs folder', (
+      tester,
+    ) async {
+      final settings = MemoryViewSettingsStore(
+        const ViewSettings(
+          emacsRoamDirectories: {'content://tree/private': '/emacs/private'},
+        ),
+      );
+      final access = FakeTwoFolders(
+        saved: org,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: [privateFolder],
+        privateFiles: privateNotes(),
+      );
+      await start(tester, access, viewSettings: settings);
+      await openFolderSheet(tester);
+      await tapText(tester, 'Remove');
+      await tester.pumpAndSettle();
+      expect(settings.settings.emacsRoamDirectories, isEmpty);
+    });
+  });
+
+  group('parts and roots (#335 review)', () {
+    test('a prefix is never the first part of a first-folder path', () {
+      expect(reservedPrefixes(['@a/x.org', 'b.org', '@b', 'c/@d/e.org']), {
+        '@a',
+        '@b',
+      });
+      final parts = assignParts(
+        ['org', 'a', 'a'],
+        ['/1', '/2', '/3'],
+        reserved: {'@a', '@a 2'},
+      );
+      expect(parts.map((p) => p.prefix), ['', '@a 3/', '@a 4/']);
+    });
+
+    test('roots: a set one that overlaps is refused, a default one moved', () {
+      expect(rootsOverlap('/a', '/a/b'), isTrue);
+      expect(rootsOverlap('/a', '/ab'), isFalse);
+      expect(distinctRoots(['/e/org', '/e/org/private'], set: [true, true]), [
+        '/e/org',
+        null,
+      ]);
+      expect(distinctRoots(['/notes/org/roam', '/notes/org']), [
+        '/notes/org/roam',
+        '/notes/org 2',
+      ]);
+      // The first folder's root stays, even when it is a default.
+      expect(
+        distinctRoots(['/notes/org', '/notes/org/x'], set: [false, true]),
+        ['/notes/org', null],
+      );
+    });
+
+    test('the roots of a marker, by folder', () {
+      final parts = assignParts(['org', 'p'], ['/notes/org/roam', '/notes/p']);
+      expect(markedRoots(foldersKey(['u1', 'u2']), encodeParts(parts)), {
+        'u1': '/notes/org/roam',
+        'u2': '/notes/p',
+      });
+      expect(markedRoots('u1', '/notes/org/roam'), {'u1': '/notes/org/roam'});
+    });
+
+    test('an Emacs folder that overlaps another folder\'s is not saved', () {
+      const settings = ViewSettings(
+        emacsRoamDirectory: '/emacs/org',
+        emacsRoamDirectories: {'u2': '/emacs/private'},
+      );
+      expect(
+        overlappingRoot(settings, '/emacs/org/x', folderUri: 'u3'),
+        '/emacs/org',
+      );
+      expect(overlappingRoot(settings, '/emacs', folderUri: 'u3'), isNotNull);
+      expect(
+        overlappingRoot(settings, '/emacs/private/', folderUri: 'u2'),
+        isNull,
+      );
+      expect(
+        overlappingRoot(settings, '/emacs/other', folderUri: 'u2'),
+        isNull,
+      );
+      // The first folder's own setting is checked against the others.
+      expect(overlappingRoot(settings, '/emacs/private/sub'), '/emacs/private');
+      expect(overlappingRoot(settings, ''), isNull);
+    });
+
+    test('IDs used twice are still reported when nothing is read again', () {
+      final db = RoamDatabase.inMemory(
+        root: encodeParts(assignParts(['org', 'p'], ['/o', '/p'])),
+      );
+      Uint8List bytes(String text) => Uint8List.fromList(utf8.encode(text));
+      final listing = {'a.org': 1, '@p/a2.org': 1};
+      final first = indexer.updateIndex(db, listing, {
+        'a.org': bytes(':PROPERTIES:\n:ID: a\n:END:\n#+title: A\n'),
+        '@p/a2.org': bytes(':PROPERTIES:\n:ID: a\n:END:\n#+title: A2\n'),
+      });
+      expect(first.duplicateIds, {
+        'a': ['a.org', '@p/a2.org'],
+      });
+      // A restart: unchanged files are not read.
+      expect(indexer.updateIndex(db, listing, {}).duplicateIds, {
+        'a': ['a.org', '@p/a2.org'],
+      });
+      // The second file loses the ID: no longer reported.
+      final fixed = indexer.updateIndex(db, listing, {
+        '@p/a2.org': bytes(':PROPERTIES:\n:ID: a2\n:END:\n#+title: A2\n'),
+      });
+      expect(fixed.duplicateIds, isEmpty);
+    });
+  });
+
   group('the files of a further folder', () {
-    final part =
-        assignParts(['org', 'org-private'], ['/a', '/b'])[1];
+    final part = assignParts(['org', 'org-private'], ['/a', '/b'])[1];
 
     test('the notes are those of roam/ or of the folder itself', () {
       final plain = partFiles(part, privateFolder, privateNotes());
@@ -200,7 +793,11 @@ void main() {
 
       final withRoam = partFiles(part, privateFolder, [
         const FolderFile(path: 'roam', uri: 'content://r', isDirectory: true),
-        const FolderFile(path: 'roam/sub', uri: 'content://s', isDirectory: true),
+        const FolderFile(
+          path: 'roam/sub',
+          uri: 'content://s',
+          isDirectory: true,
+        ),
         const FolderFile(path: 'roam/sub/q.org', uri: 'content://q'),
         const FolderFile(path: 'other.org', uri: 'content://o'),
       ]);
@@ -212,19 +809,24 @@ void main() {
       });
     });
 
-    test('the same exclude rules: daily/, Syncthing files, conflict copies',
-        () {
-      final files = partFiles(part, privateFolder, [
-        const FolderFile(path: 'daily/d.org', uri: 'content://1'),
-        const FolderFile(path: 'n.org', uri: 'content://2'),
-        const FolderFile(
-            path: 'n.sync-conflict-20260101-000000-ABC.org', uri: 'content://3'),
-        const FolderFile(path: 'n.org~', uri: 'content://4'),
-      ]);
-      expect(files.files.keys, ['@org-private/n.org']);
-      expect(files.conflicts,
-          ['@org-private/n.sync-conflict-20260101-000000-ABC.org']);
-    });
+    test(
+      'the same exclude rules: daily/, Syncthing files, conflict copies',
+      () {
+        final files = partFiles(part, privateFolder, [
+          const FolderFile(path: 'daily/d.org', uri: 'content://1'),
+          const FolderFile(path: 'n.org', uri: 'content://2'),
+          const FolderFile(
+            path: 'n.sync-conflict-20260101-000000-ABC.org',
+            uri: 'content://3',
+          ),
+          const FolderFile(path: 'n.org~', uri: 'content://4'),
+        ]);
+        expect(files.files.keys, ['@org-private/n.org']);
+        expect(files.conflicts, [
+          '@org-private/n.sync-conflict-20260101-000000-ABC.org',
+        ]);
+      },
+    );
 
     test('roots that would be the same are made different', () {
       expect(distinctRoots(['/a', '/b', '/a']), ['/a', '/b', '/a 2']);
@@ -236,10 +838,34 @@ void main() {
       emacsRoamDirectory: '/emacs/roam',
       emacsRoamDirectories: {'content://tree/private': '/emacs/private'},
     );
-    expect(settings.emacsRootOf('content://tree/org', first: true),
-        '/emacs/roam');
-    expect(settings.emacsRootOf('content://tree/private', first: false),
-        '/emacs/private');
+    expect(
+      settings.emacsRootOf('content://tree/org', first: true),
+      '/emacs/roam',
+    );
+    expect(
+      settings.emacsRootOf('content://tree/private', first: false),
+      '/emacs/private',
+    );
     expect(settings.emacsRootOf('content://tree/other', first: false), '');
   });
+}
+
+/// The owner of the text not saved in the test that needs one.
+final _editor = Object();
+
+/// A folder access whose picker for a further folder gives one inside the
+/// first folder, as `FolderAccess.kt` and `DesktopFolderAccess` refuse it.
+class _RefusingFolders extends FakeTwoFolders {
+  _RefusingFolders({super.saved, super.files, super.texts});
+
+  @override
+  Future<ChosenFolder?> addFolder() async {
+    addCalls++;
+    throw PlatformException(
+      code: 'overlaps',
+      message:
+          'private is inside org or contains it. Choose folders that '
+          'are not inside each other.',
+    );
+  }
 }

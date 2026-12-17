@@ -77,6 +77,12 @@ class RoamDatabase {
     // which stay exactly as org-roam has them. Filled as files are read.
     _db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS note_text USING fts5("
         "path UNINDEXED, body, tokenize = 'unicode61 remove_diacritics 2')");
+    // The nodes org-roam did not store because another node has their ID,
+    // with their file (relative to roam/), so the report of IDs used twice
+    // stays after a restart, when unchanged files are not read again
+    // (#334). Also beside org-roam's tables.
+    _db.execute('CREATE TABLE IF NOT EXISTS duplicate_nodes '
+        '(id NOT NULL, file NOT NULL)');
   }
 
   /// Stores [text], the file at [path] (relative to [root]), for full-text
@@ -229,6 +235,8 @@ class RoamDatabase {
           node.olp.isEmpty ? null : elispList(node.olp),
         ]);
         if (_db.updatedRows == 0) {
+          _db.execute('INSERT INTO duplicate_nodes VALUES (?, ?)',
+              [node.id, file.path]);
           final other = _db.select('SELECT file FROM nodes WHERE id = ?', [id]);
           duplicates[node.id] =
               other.isEmpty ? file.path : _relative(other.rows.first[0]) ?? file.path;
@@ -280,6 +288,7 @@ class RoamDatabase {
     _db.execute(
         'DELETE FROM files WHERE file = ?', [elispString(_absolute(path))]);
     _db.execute('DELETE FROM note_text WHERE path = ?', [path]);
+    _db.execute('DELETE FROM duplicate_nodes WHERE file = ?', [path]);
   }
 
   /// Removes everything, for a full rebuild. Run it inside [transaction]
@@ -289,6 +298,23 @@ class RoamDatabase {
       _db.execute('DELETE FROM $table');
     }
     _db.execute('DELETE FROM note_text');
+    _db.execute('DELETE FROM duplicate_nodes');
+  }
+
+  /// The IDs used twice, as stored: each with the file of the node kept
+  /// and the file of the node left out. An ID whose kept node is gone is
+  /// not used twice any more.
+  Map<String, List<String>> storedDuplicates() {
+    final result = <String, List<String>>{};
+    for (final row in _db.select('SELECT id, file FROM duplicate_nodes').rows) {
+      final id = row[0]! as String;
+      final node = _db.select(
+          'SELECT file FROM nodes WHERE id = ?', [elispString(id)]).rows;
+      final kept = node.isEmpty ? null : _relative(node.first[0]);
+      if (kept == null) continue;
+      result[row[0]! as String] = [kept, row[1]! as String];
+    }
+    return result;
   }
 
   /// The graph as stored. Lines are not stored, so they are 0; [extra]
@@ -376,7 +402,7 @@ class RoamDatabase {
           links: linksOfFile[path] ?? const [],
         ),
       ...extra,
-    ], duplicateIds: duplicateIds, parts: parts);
+    ], duplicateIds: {...storedDuplicates(), ...duplicateIds}, parts: parts);
   }
 
   /// Every row of every table, without the access and modification times,

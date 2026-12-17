@@ -50,8 +50,11 @@ class NotesPart {
         : null;
   }
 
-  Map<String, String> toJson() =>
-      {'name': name, 'prefix': prefix, 'root': root};
+  Map<String, String> toJson() => {
+    'name': name,
+    'prefix': prefix,
+    'root': root,
+  };
 
   @override
   bool operator ==(Object other) =>
@@ -86,13 +89,28 @@ NotesPart? partOfPath(Iterable<NotesPart> parts, String path) {
 /// [roots], in the same order. The first part has no prefix; for the
 /// others the prefix is `@<name>/`, with the name made safe (no slash, no
 /// line break) and unique (` 2`, ` 3`... if a name comes again).
-List<NotesPart> assignParts(List<String> names, List<String> roots) {
+///
+/// [reserved] are the first parts of the first folder's own paths that
+/// start with `@` ([reservedPrefixes]): a prefix never equals one, so a
+/// note of the first folder at `@private/a.org` keeps its path and its
+/// part when a folder named `private` is added; that folder gets
+/// `@private 2/`.
+List<NotesPart> assignParts(
+  List<String> names,
+  List<String> roots, {
+  Set<String> reserved = const {},
+}) {
   assert(names.length == roots.length);
-  final used = <String>{};
+  final used = <String>{
+    for (final segment in reserved)
+      if (segment.startsWith('@')) segment.substring(1),
+  };
   return [
     for (var i = 0; i < names.length; i++)
       () {
-        if (i == 0) return NotesPart(name: names[0], prefix: '', root: roots[0]);
+        if (i == 0) {
+          return NotesPart(name: names[0], prefix: '', root: roots[0]);
+        }
         final clean = names[i].replaceAll(RegExp(r'[\\/\n\r]'), '_').trim();
         final base = clean.isEmpty ? 'notes' : clean;
         var unique = base;
@@ -103,6 +121,19 @@ List<NotesPart> assignParts(List<String> names, List<String> roots) {
       }(),
   ];
 }
+
+/// Whether the database roots [a] and [b] are the same or one is inside
+/// the other.
+bool rootsOverlap(String a, String b) =>
+    a == b || a.startsWith('$b/') || b.startsWith('$a/');
+
+/// The first parts of [paths] (the first folder's paths, relative to its
+/// notes) that start with `@`, which [assignParts] must not give as a
+/// prefix.
+Set<String> reservedPrefixes(Iterable<String> paths) => {
+  for (final path in paths)
+    if (path.startsWith('@')) path.split('/').first,
+};
 
 const _specStart = 'parts:';
 

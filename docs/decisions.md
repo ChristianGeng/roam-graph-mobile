@@ -5608,20 +5608,55 @@ Numbered 164: #314 took 163.
 - **Paths:** the first part keeps its paths as they were. A note of another
   part has the path `@<folder name>/<path in the folder>` in the app, so two
   parts can hold a file of the same name (`lib/graph/notes_parts.dart`).
-  `RoamGraph.parts` and `RoamGraph.partOf(path)` give a note's part. The
+  A prefix is never the first part of one of the first folder's own paths:
+  with a note `@private/a.org` in the first folder, a folder named
+  `private` gets `@private 2/`, so no note hides another and no edit goes
+  to the other folder (review of #335). `RoamGraph.parts` and
+  `RoamGraph.partOf(path)` give a note's part. Each part keeps its own
+  directories and files, for edits and for images in its notes (a link
+  that leads above the part's notes, `../`, is not followed into it). The
   database keeps org-roam's schema: no column is added; a file's part is
   told by the root its absolute path starts with.
+- **Folders inside each other are refused:** "Add notes folder" (and
+  choosing the first folder) refuses a folder that is inside one of the
+  graph's folders or contains one, with a message; the graph stays as it
+  was. On Android the folders are compared by their tree document IDs.
+  The same folder again changes nothing.
+- **Write access, history:** an edit checks the write access of the
+  note's own folder, and "Choose it again" picks that folder. The edit
+  history of a further folder's note is kept under that folder's URI and
+  the note's path in it, not under the prefix, which can pass to another
+  folder of the same name when one is removed; the first folder's keys
+  are as before.
+- **Android picker:** adding and choosing use two request codes, so an
+  add that returns after Android recreated the app is still an add, never
+  a new first folder.
 - **Emacs path per part (#303):** the setting "Notes folder on the computer
   with Emacs" is per folder. The first folder keeps the old value
   (`emacsRoamDirectory`); further folders have an entry by their URI in
   `emacsRoamDirectories`, set in "Folder and index". Not set: the folder's
-  own default root (decision 160). Two parts never share a root; a repeated
-  one gets ` 2` added. The index marker names all folders and roots, so a
-  change of folders or paths rebuilds the index once.
+  own default root (decision 160). Two parts never share a root, and no
+  root is inside another: a file's part is told by its root. A default
+  root that would be gets ` 2` added. A root the user set is kept as
+  typed: one that is the same as another folder's set root, inside it or
+  containing it is not saved (a message says why); one that meets the
+  first folder's root at index time leaves that further folder unread,
+  with the reason in "Folder and index", until it is changed. Removing a
+  folder forgets its setting. The index marker names all folders and
+  roots, so a change of folders or paths rebuilds the index once.
+- **A folder that cannot be read** (access lost, or on the desktop a
+  listing error) is named in "Folder and index" with "Remove"; the other
+  folders are indexed. It stays in the marker with the root the index
+  had for it, so a folder that is away for a while does not rebuild the
+  index of the others; its notes leave the graph until it is back.
+  Changes to the saved folders on the desktop run one after another and
+  replace `folder.json` whole. While an editor has text not saved, no
+  folder is added or removed.
 - **Duplicate IDs:** an ID found in two parts is reported as before (the
   "duplicates" list names both files); the database keeps the first node,
-  as org-roam does. As before, the report is made while the files are read:
-  "Rebuild index" shows it again.
+  as org-roam does. The nodes left out are kept in a table of the app's
+  own, `duplicate_nodes`, beside org-roam's (as `note_text`), so the report
+  stays after a restart, when unchanged files are not read again.
 - **Storage:** desktop `folder.json` keeps `path` (first folder) and gets
   `more` (list); Android's preferences keep `tree_uri` and get
   `more_tree_uris`. An older state has neither and reads as one folder.
@@ -5629,12 +5664,10 @@ Numbered 164: #314 took 163.
   platform without it reads one folder.
 - **Left for the issues that build on this:** creating notes in a part
   (new notes still go to the first folder), filter by part, links to
-  missing notes, and AI visibility per part. Images in the notes of a
-  further part are not found yet (the node view looks for them in the first
-  folder). A folder inside another (the first folder's own subfolder as a
-  further folder) is not supported.
+  missing notes, and AI visibility per part. An Emacs path of an added
+  folder is not carried over when that folder is chosen as the first.
 - **Tests:** `test/graph/notes_parts_test.dart`,
-  `test/folder/more_folders_test.dart`,
+  `test/folder/more_folders_test.dart` (also the review of #335),
   `test/settings/more_folders_settings_test.dart`,
   `test/folder/desktop_folder_access_test.dart`.
 
