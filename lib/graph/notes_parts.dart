@@ -13,6 +13,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 /// One notes folder of the graph.
 class NotesPart {
@@ -123,9 +124,32 @@ List<NotesPart> assignParts(
 }
 
 /// Whether the database roots [a] and [b] are the same or one is inside
-/// the other.
-bool rootsOverlap(String a, String b) =>
-    a == b || a.startsWith('$b/') || b.startsWith('$a/');
+/// the other. On Windows ([caseInsensitive], by default there), `C:/Org`
+/// and `c:/org/x` overlap, as the folders do.
+bool rootsOverlap(String a, String b, {bool? caseInsensitive}) {
+  final (x, y) = _comparableRoots(a, b, caseInsensitive);
+  return x == y || x.startsWith('$y/') || y.startsWith('$x/');
+}
+
+/// Whether the root [inner] is inside [outer] (not the same).
+bool rootInside(String inner, String outer, {bool? caseInsensitive}) {
+  final (x, y) = _comparableRoots(inner, outer, caseInsensitive);
+  return x.startsWith('$y/');
+}
+
+(String, String) _comparableRoots(String a, String b, bool? caseInsensitive) =>
+    (caseInsensitive ?? Platform.isWindows)
+    ? (a.toLowerCase(), b.toLowerCase())
+    : (a, b);
+
+/// The root of a part that is not read because its root would overlap
+/// another (#335): the root it would have, after a character no stored
+/// path has, so no file is ever told to be in it, and the part keeps its
+/// place (and so the prefixes of the others) in the graph.
+String unusedRoot(String root) => '\u0000$root';
+
+/// Whether [root] is an [unusedRoot].
+bool isUnusedRoot(String root) => root.startsWith('\u0000');
 
 /// The first parts of [paths] (the first folder's paths, relative to its
 /// notes) that start with `@`, which [assignParts] must not give as a

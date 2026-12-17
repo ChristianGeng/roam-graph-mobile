@@ -93,6 +93,19 @@ String? linkedImagePath(String note, String location) {
   if (!_shownImage.hasMatch(body)) return null;
   final slash = note.lastIndexOf('/');
   final dir = slash < 0 ? '' : note.substring(0, slash + 1);
+  // A note of a further notes folder (#334) has the path `@<name>/...`: a
+  // `..` resolves inside that folder, never into the first folder, so the
+  // `@<name>/` stays and the rest is normalized after it; a `..` above it
+  // stays, and that folder's lookup takes it from there (#335). A note of
+  // the first folder in a directory `@...` is resolved the same way, which
+  // its lookup in the first folder gives back.
+  if (note.startsWith('@')) {
+    final first = note.indexOf('/');
+    if (first > 0 && first < dir.length) {
+      return '${note.substring(0, first + 1)}'
+          '${normalizePath('${dir.substring(first + 1)}$body')}';
+    }
+  }
   return normalizePath('$dir$body');
 }
 

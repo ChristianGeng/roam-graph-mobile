@@ -139,12 +139,17 @@ class DesktopFolderAccess implements FolderAccess, MoreFolders {
     return x == y || inside(x, y) || inside(y, x);
   }
 
+  /// Whether [a] and [b] are the same folder, also when written another
+  /// way (a slash at the end; on Windows another case).
+  static bool sameFolder(String a, String b) =>
+      _comparable(a) == _comparable(b);
+
   /// Refuses [path] if it is inside one of [others] or contains one
-  /// (#334): the notes would be read twice. The same folder is not
-  /// refused.
+  /// (#334): the notes would be read twice. The same folder, in any
+  /// spelling, is not refused. Symbolic links are not resolved.
   static void _refuseOverlap(String path, Iterable<String> others) {
     for (final other in others) {
-      if (other != path && overlaps(path, other)) {
+      if (!sameFolder(other, path) && overlaps(path, other)) {
         throw PlatformException(
           code: 'overlaps',
           message: '${_name(path)} is inside ${_name(other)} or contains '
@@ -179,7 +184,7 @@ class DesktopFolderAccess implements FolderAccess, MoreFolders {
       _refuseOverlap(path, saved.more);
       await _save(path, [
         for (final other in saved.more)
-          if (other != path) other,
+          if (!sameFolder(other, path)) other,
       ]);
       return _folder(path);
     });
@@ -198,11 +203,28 @@ class DesktopFolderAccess implements FolderAccess, MoreFolders {
       // The same folder twice, or one inside another, would be the same
       // notes twice.
       _refuseOverlap(path, [?saved.path, ...saved.more]);
-      if (path != saved.path && !saved.more.contains(path)) {
-        await _save(saved.path, [...saved.more, path]);
+      // Already in the graph, in any spelling: nothing changes.
+      for (final known in [?saved.path, ...saved.more]) {
+        if (sameFolder(known, path)) return _folder(known);
       }
+      await _save(saved.path, [...saved.more, path]);
       return _folder(path);
     });
+  }
+
+  /// On the desktop the access is the file system's: choosing the folder
+  /// again only checks it is the same one, and reads its access anew.
+  @override
+  Future<ChosenFolder?> regrantFolder(String uri) async {
+    final path = await _pickPath();
+    if (path == null) return null;
+    if (!sameFolder(path, uri)) {
+      throw PlatformException(
+        code: 'other_folder',
+        message: 'Choose ${_name(uri)} again to allow writing to it.',
+      );
+    }
+    return _folder(uri);
   }
 
   @override

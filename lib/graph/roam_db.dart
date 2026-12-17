@@ -311,6 +311,11 @@ class RoamDatabase {
       final node = _db.select(
           'SELECT file FROM nodes WHERE id = ?', [elispString(id)]).rows;
       final kept = node.isEmpty ? null : _relative(node.first[0]);
+      // The node kept for the ID is gone (its file was removed or no
+      // longer has the ID): the ID is not used twice now. The node left
+      // out is not stored either, as in org-roam, until its file is read
+      // again; the row stays for that file and counts again if a node
+      // with the ID comes back.
       if (kept == null) continue;
       result[row[0]! as String] = [kept, row[1]! as String];
     }

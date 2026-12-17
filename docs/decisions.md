@@ -5613,17 +5613,26 @@ Numbered 164: #314 took 163.
   `private` gets `@private 2/`, so no note hides another and no edit goes
   to the other folder (review of #335). `RoamGraph.parts` and
   `RoamGraph.partOf(path)` give a note's part. Each part keeps its own
-  directories and files, for edits and for images in its notes (a link
-  that leads above the part's notes, `../`, is not followed into it). The
+  directories and files, for edits and for images in its notes: a `..`
+  in an image link resolves inside the note's own folder (above its
+  `roam/` if it has one), never into the first folder; above that folder
+  it is not followed, as for the first folder. The
   database keeps org-roam's schema: no column is added; a file's part is
   told by the root its absolute path starts with.
 - **Folders inside each other are refused:** "Add notes folder" (and
   choosing the first folder) refuses a folder that is inside one of the
   graph's folders or contains one, with a message; the graph stays as it
-  was. On Android the folders are compared by their tree document IDs.
-  The same folder again changes nothing.
+  was. On Android the folders are compared by their tree document IDs; on
+  the desktop by their absolute paths (a slash at the end, and on Windows
+  the case, do not count), without resolving symbolic links, so a link to
+  a folder of the graph is not caught. The same folder again, in any
+  spelling, adds nothing.
 - **Write access, history:** an edit checks the write access of the
-  note's own folder, and "Choose it again" picks that folder. The edit
+  note's own folder, and "Choose it again" picks that folder: for a
+  further folder it renews that folder's access (`regrantFolder`, a
+  request code of its own on Android) and adds nothing; another folder
+  picked there is refused. It is not held back by the text not saved of
+  the editor whose save was refused. The edit
   history of a further folder's note is kept under that folder's URI and
   the note's path in it, not under the prefix, which can pass to another
   folder of the same name when one is removed; the first folder's keys
@@ -5637,7 +5646,12 @@ Numbered 164: #314 took 163.
   `emacsRoamDirectories`, set in "Folder and index". Not set: the folder's
   own default root (decision 160). Two parts never share a root, and no
   root is inside another: a file's part is told by its root. A default
-  root that would be gets ` 2` added. A root the user set is kept as
+  root that would be gets ` 2` added; a default root inside another root,
+  where no suffix helps (`/notes/private` below a set `/notes`), leaves
+  that folder unread with the reason, as a set one does. A folder not read
+  for its root stays a part, without files and with a root no stored path
+  can start with, so the other folders keep their prefixes and the index.
+  On Windows roots are compared without case. A root the user set is kept as
   typed: one that is the same as another folder's set root, inside it or
   containing it is not saved (a message says why); one that meets the
   first folder's root at index time leaves that further folder unread,
@@ -5648,7 +5662,10 @@ Numbered 164: #314 took 163.
   listing error) is named in "Folder and index" with "Remove"; the other
   folders are indexed. It stays in the marker with the root the index
   had for it, so a folder that is away for a while does not rebuild the
-  index of the others; its notes leave the graph until it is back.
+  index of the others; its notes leave the graph until it is back. The
+  scan and the background check take that root from the index's marker.
+  Android keeps each folder's display name when it can read it, so a
+  folder that cannot be read keeps its name, prefix and default root.
   Changes to the saved folders on the desktop run one after another and
   replace `folder.json` whole. While an editor has text not saved, no
   folder is added or removed.

@@ -118,6 +118,30 @@ void main() {
       expect(DesktopFolderAccess.overlaps('/a/b/', '/a/b'), isTrue);
     });
 
+    test('the same folder in another spelling is the same folder', () async {
+      await access.pickFolder();
+      await pickOf(second.path).addFolder();
+      // A slash at the end: not "inside", and not a second entry.
+      final again = (await pickOf('${second.path}$sep').addFolder())!;
+      expect(again.uri, second.path);
+      await pickOf('${dir.path}$sep').addFolder();
+      final state = DesktopFolderAccess(statePath: statePath);
+      expect([for (final f in await state.savedMoreFolders()) f.uri],
+          [second.path]);
+      // Chosen as the first folder, it leaves the further ones.
+      await pickOf('${second.path}$sep').pickFolder();
+      expect(await state.savedMoreFolders(), isEmpty);
+      // Choosing a further folder again checks it is that folder.
+      await pickOf(dir.path).addFolder();
+      expect((await pickOf('${dir.path}$sep').regrantFolder(dir.path))!.uri,
+          dir.path);
+      await expectLater(
+        pickOf(second.path).regrantFolder(dir.path),
+        throwsA(isA<PlatformException>()
+            .having((e) => e.code, 'code', 'other_folder')),
+      );
+    });
+
     test('two removes at once both stay removed', () async {
       await access.pickFolder();
       final third = Directory.systemTemp.createTempSync('roam-desktop-third');

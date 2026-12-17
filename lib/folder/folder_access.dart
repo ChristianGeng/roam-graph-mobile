@@ -99,6 +99,12 @@ abstract interface class MoreFolders {
   /// Takes the folder with the URI [uri] out of the further folders, and
   /// gives back the access to it.
   Future<void> removeFolder(String uri);
+
+  /// Opens the folder picker to choose the further folder [uri] again, so
+  /// the app may write to it (#335): its access is renewed, the list of
+  /// folders stays. Null if the user cancelled; error "other_folder" if
+  /// another folder was picked.
+  Future<ChosenFolder?> regrantFolder(String uri);
 }
 
 /// [FolderAccess] through the Android code in `FolderAccess.kt`.
@@ -130,8 +136,14 @@ class PlatformFolderAccess implements FolderAccess, MoreFolders {
   @override
   Future<ChosenFolder?> pickFolder() => _folderFrom('pickFolder');
 
-  static Future<ChosenFolder?> _folderFrom(String method) async =>
-      _toFolder(await _channel.invokeMapMethod<Object?, Object?>(method));
+  @override
+  Future<ChosenFolder?> regrantFolder(String uri) =>
+      _folderFrom('regrantFolder', {'uri': uri});
+
+  static Future<ChosenFolder?> _folderFrom(String method,
+          [Map<String, Object?>? arguments]) async =>
+      _toFolder(
+          await _channel.invokeMapMethod<Object?, Object?>(method, arguments));
 
   @override
   Future<List<FolderFile>> listFiles(ChosenFolder folder) async {

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io' show FileSystemException;
+import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,7 @@ import 'package:roam_graph_mobile/edit/unsaved_text.dart';
 import 'package:roam_graph_mobile/folder/folder_access.dart';
 import 'package:roam_graph_mobile/graph/indexer.dart' as indexer;
 import 'package:roam_graph_mobile/graph/roam_db.dart';
+import 'package:roam_graph_mobile/node_view/note_images.dart';
 import 'package:roam_graph_mobile/graph/notes_parts.dart';
 import 'package:roam_graph_mobile/folder/more_parts.dart';
 import 'package:roam_graph_mobile/folder/org_files.dart';
@@ -85,10 +87,28 @@ class FakeTwoFolders extends FakeFolderAccess implements MoreFolders {
   Future<ChosenFolder?> addFolder() async {
     addCalls++;
     final added = picked2;
-    if (added != null && !more.any((f) => f.uri == added.uri)) {
-      more = [...more, added];
+    if (added != null) {
+      // The same folder again: as on Android, its access is taken anew.
+      more = more.any((f) => f.uri == added.uri)
+          ? [for (final f in more) f.uri == added.uri ? added : f]
+          : [...more, added];
     }
     return added;
+  }
+
+  /// How often a further folder was chosen again to write to it.
+  int regrantCalls = 0;
+
+  @override
+  Future<ChosenFolder?> regrantFolder(String uri) async {
+    regrantCalls++;
+    final chosen = picked2;
+    if (chosen == null) return null;
+    if (chosen.uri != uri) {
+      throw PlatformException(code: 'other_folder', message: 'another');
+    }
+    more = [for (final f in more) f.uri == uri ? chosen : f];
+    return chosen;
   }
 
   /// A replace of a file of the second folder: its text is in [texts]
@@ -457,7 +477,8 @@ void main() {
       );
       await lastWriter!.allowWriting();
       await tester.pumpAndSettle();
-      expect(access.addCalls, 1);
+      expect(access.regrantCalls, 1);
+      expect(access.addCalls, 0);
       expect(access.pickCalls, 0);
       // A first-folder note is still writable.
       final a = await store.read('a.org');
@@ -604,7 +625,11 @@ void main() {
         ),
       );
       expect(lastGraph!.value.nodes['x']!.file, 'private/x.org');
-      expect(index.db.parts.map((p) => p.root), ['/emacs/org']);
+      // The further folder stays a part, with a root no file is in.
+      expect(index.db.parts.map((p) => p.root), [
+        '/emacs/org',
+        unusedRoot('/emacs/org/private'),
+      ]);
       await openFolderSheet(tester);
       expect(find.textContaining('Not read: org-private'), findsOneWidget);
       expect(find.textContaining('overlaps /emacs/org'), findsOneWidget);
@@ -689,6 +714,156 @@ void main() {
       await tapText(tester, 'Remove');
       await tester.pumpAndSettle();
       expect(settings.settings.emacsRoamDirectories, isEmpty);
+    });
+  });
+
+  group('review round 2 of #335', () {
+    tearDown(() => UnsavedText.mark(_editor, false));
+
+    test('a default root inside another root does not hang', () async {
+      final roots = await Isolate.run(
+        () => distinctRoots(['/notes', '/notes/private'], set: [true, false]),
+      ).timeout(const Duration(seconds: 10));
+      expect(roots, ['/notes', null]);
+      expect(distinctRoots(['/home/u/org', '/home/u/org/private']), [
+        '/home/u/org',
+        null,
+      ]);
+      // A default that contains another root still gets a suffix.
+      expect(distinctRoots(['/notes/org/roam', '/notes/org']), [
+        '/notes/org/roam',
+        '/notes/org 2',
+      ]);
+    });
+
+    testWidgets('a further folder whose default root is inside the first '
+        'one\'s is not read, and the scan ends', (tester) async {
+      final access = FakeTwoFolders(
+        saved: org,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: [privateFolder],
+        privateFiles: privateNotes(),
+      );
+      await start(
+        tester,
+        access,
+        viewSettings: MemoryViewSettingsStore(
+          const ViewSettings(emacsRoamDirectory: '/notes'),
+        ),
+      );
+      expect(lastGraph!.value.nodes.keys, containsAll(['a', 'b']));
+      expect(lastGraph!.value.nodes.containsKey('p'), isFalse);
+      await openFolderSheet(tester);
+      expect(find.textContaining('Not read: org-private'), findsOneWidget);
+    });
+
+    testWidgets('a read-only further folder chosen again can be written, '
+        'while the refused editor holds its text', (tester) async {
+      const readOnly = ChosenFolder(
+        uri: 'content://tree/private',
+        name: 'org-private',
+        hasAccess: true,
+      );
+      final access = FakeTwoFolders(
+        saved: writableOrg,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: [readOnly],
+        privateFiles: privateNotes(),
+        picked2: privateFolder, // the same folder, now writable
+      );
+      await start(tester, access);
+      final store = lastWriter!.editor!.store;
+      final base = await store.read('@org-private/p.org');
+      // The editor whose save is refused has text not saved.
+      UnsavedText.mark(_editor, true);
+      expect(
+        await store.replace('@org-private/p.org', base!, '${base.text}x\n'),
+        isA<NoWriteAccessToEdit>(),
+      );
+      await lastWriter!.allowWriting();
+      await tester.pumpAndSettle();
+      expect(access.more.single.canWrite, isTrue);
+      expect(access.more, hasLength(1));
+      expect(
+        await store.replace('@org-private/p.org', base, '${base.text}x\n'),
+        isA<Saved>(),
+      );
+    });
+
+    test('an image link with .. stays in the note\'s own folder', () {
+      expect(linkedImagePath('@p/sub/n.org', '../img/a.png'), '@p/img/a.png');
+      expect(linkedImagePath('@p/n.org', '../img/a.png'), '@p/../img/a.png');
+      expect(linkedImagePath('@p/n.org', './a.png'), '@p/a.png');
+      expect(linkedImagePath('sub/n.org', '../a.png'), 'a.png');
+    });
+
+    testWidgets('an image above a further folder\'s roam/ is found in that '
+        'folder, not in the first', (tester) async {
+      final access = FakeTwoFolders(
+        saved: org,
+        files: [
+          ...someFiles(),
+          const FolderFile(path: 'roam/img/x.png', uri: 'content://first-x'),
+        ],
+        texts: {...someTexts, '@org-private/n.org': '#+title: N\n'},
+        more: [privateFolder],
+        privateFiles: [
+          const FolderFile(
+            path: 'roam',
+            uri: 'content://pr',
+            isDirectory: true,
+          ),
+          const FolderFile(
+            path: 'roam/n.org',
+            uri: 'content://pn',
+            modified: 1,
+          ),
+          const FolderFile(path: 'img/x.png', uri: 'content://private-x'),
+        ],
+      );
+      await start(tester, access);
+      final path = linkedImagePath('@org-private/n.org', '../img/x.png')!;
+      final files = lastFiles!;
+      expect(files.reaches(path), isTrue);
+      expect(files.find(path)!.uri, 'content://private-x');
+    });
+
+    test('roots are compared without case on Windows', () {
+      expect(rootsOverlap('C:/Org', 'c:/org/x', caseInsensitive: true), isTrue);
+      expect(rootsOverlap('C:/Org', 'c:/org', caseInsensitive: true), isTrue);
+      expect(
+        rootsOverlap('C:/Org', 'c:/org/x', caseInsensitive: false),
+        isFalse,
+      );
+    });
+
+    test('a folder whose root overlaps stays a part, so the prefixes of the '
+        'others stay', () {
+      ChosenFolder folder(String uri, String name) =>
+          ChosenFolder(uri: uri, name: name, hasAccess: true);
+      PartRoot rootOf(ChosenFolder f, String roam) => switch (f.uri) {
+        'u1' => (root: '/e/org/x', set: true),
+        _ => (root: '/notes/${f.name}', set: false),
+      };
+      final plan = planFolders(
+        first: folder('u0', 'org'),
+        firstRoot: (root: '/e/org', set: true),
+        reserved: const {},
+        more: [
+          (folder: folder('u1', 'a'), entries: const [], error: null),
+          (folder: folder('u2', 'a'), entries: const [], error: null),
+        ],
+        rootOf: rootOf,
+      );
+      expect(plan.uris, ['u0', 'u1', 'u2']);
+      expect(plan.parts.map((p) => p.prefix), ['', '@a/', '@a 2/']);
+      expect(plan.unread.single.folder.uri, 'u1');
+      expect(plan.further.single.folder.uri, 'u2');
+      // No stored path is ever told to be in the part not read.
+      final db = RoamDatabase.inMemory(root: plan.root);
+      expect(db.parts[1].relative('/e/org/x/n.org'), isNull);
     });
   });
 

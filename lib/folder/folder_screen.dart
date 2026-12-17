@@ -214,10 +214,14 @@ class _FolderScreenState extends State<FolderScreen>
   /// files, directories and part (#334).
   List<PartFiles> _further = const [];
 
-  /// The parts of the latest scan, and their roots by folder URI: a folder
-  /// that cannot be listed keeps its root, so the index stays (#334).
+  /// The parts of the latest scan (#334).
   List<NotesPart> _parts = const [];
-  Map<String, String> _partRoots = const {};
+
+  /// The roots of the folders the index holds, by URI: a folder that
+  /// cannot be listed keeps its root, so the index stays (#334). The one
+  /// source for the scan and for the check for changes.
+  static Map<String, String> _markedRoots(IndexedFolder? indexed) =>
+      indexed == null ? const {} : markedRoots(indexed.folder, indexed.root);
 
   /// The further folder whose write access an edit lacked, for "Choose
   /// it again"; null for the first folder.
@@ -366,6 +370,8 @@ class _FolderScreenState extends State<FolderScreen>
       // The further folders (#334), listed the same way: another set of
       // folders or parts, or a change in one of them, is a change.
       final more = await _listMoreFolders();
+      // The roots of folders not read come from the index, as for a scan.
+      final indexed = await widget.graphIndex.indexedFolder();
       if (!mounted ||
           generation != _generation ||
           _status != _Status.indexed ||
@@ -375,7 +381,7 @@ class _FolderScreenState extends State<FolderScreen>
       final plan = files == null || prefix == null
           ? null
           : _planFor(folder, entries, prefix, ViewSettingsScope.read(context),
-              more, _partRoots);
+              more, _markedRoots(indexed));
       final changed = files == null ||
           prefix == null ||
           plan == null ||
@@ -1258,7 +1264,7 @@ class _FolderScreenState extends State<FolderScreen>
       prefix,
       viewSettings,
       more,
-      indexed == null ? const {} : markedRoots(indexed.folder, indexed.root),
+      _markedRoots(indexed),
     );
     // What the index stores: one root for one folder, as before; else all
     // the parts. Its folder is the URIs of all folders.
@@ -1350,10 +1356,6 @@ class _FolderScreenState extends State<FolderScreen>
       };
       _further = plan.further;
       _parts = plan.parts;
-      _partRoots = {
-        for (var i = 0; i < plan.uris.length; i++)
-          plan.uris[i]: plan.parts[i].root,
-      };
       _moreFolders = [for (final f in plan.further) f.folder];
       _unreadFolders = plan.unread;
       _scans++;
@@ -1437,11 +1439,42 @@ class _FolderScreenState extends State<FolderScreen>
 
   /// "Choose the folder again" after an edit was refused for lack of
   /// write access: the folder of that note, the first one or a further
-  /// one (#334).
+  /// one (#334). For a further folder it renews that folder's access
+  /// (#335), not an add; the editor whose save was refused has text not
+  /// saved, which must not block it.
   Future<void> _allowWriting() {
     final refused = _refusedFolder;
     _refusedFolder = null;
-    return refused == null ? _choose() : _addFolder();
+    return refused == null ? _choose() : _regrantFolder(refused);
+  }
+
+  /// Opens the picker to choose the further folder [uri] again, then
+  /// indexes, so its notes have the new access.
+  Future<void> _regrantFolder(String uri) {
+    final access = _moreAccess;
+    final folder = _folder;
+    if (access == null || folder == null) return Future.value();
+    final previous = (
+      _status == _Status.loading ? _settled : _status,
+      _folder,
+      _result,
+    );
+    return _guard((generation) async {
+      final ChosenFolder? chosen;
+      try {
+        chosen = await access.regrantFolder(uri);
+      } on PlatformException catch (e) {
+        if (e.code != 'other_folder') rethrow;
+        _show(generation, previous.$1, previous.$2, previous.$3);
+        if (mounted) _tell(e.message ?? e.code);
+        return;
+      }
+      if (chosen == null) {
+        _show(generation, previous.$1, previous.$2, previous.$3);
+      } else {
+        await _index(generation, folder);
+      }
+    });
   }
 
   /// Runs [work] with the spinner showing, and shows its error if it fails.

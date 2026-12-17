@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import org.json.JSONException
+import org.json.JSONObject
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.security.MessageDigest
@@ -38,8 +40,14 @@ import java.util.concurrent.Executors
  *   picked and added to the further folders, or null if cancelled. The
  *   first folder and the others keep their access. Error "overlaps" if the
  *   folder is inside one of the graph's folders or contains one; the same
- *   folder again is not an error and changes nothing. pickFolder() gives
- *   the same error for a folder that overlaps a further folder.
+ *   folder again (also in another spelling of its URI, compared by tree
+ *   document ID) is not an error and adds nothing; its access is taken
+ *   again. pickFolder() gives the same error for a folder that overlaps a
+ *   further folder.
+ * - regrantFolder({uri}) -> {uri, name, hasAccess, canWrite} after the user
+ *   chose one of the graph's folders again (#335), so the app may write to
+ *   it; the list of folders stays. Null if cancelled; error "other_folder"
+ *   if the folder picked is none of the graph's.
  * - removeFolder({uri}) -> true; the folder is no longer one of the further
  *   folders and its access is given back
  * - listFiles({uri, skipDirs}) -> [{path, uri, directory, modified, size}]
@@ -87,6 +95,14 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         // the activity was recreated, so an add never replaces the first
         // folder.
         private const val REQUEST_ADD = 4202
+
+        // Choosing a folder of the graph again, to write to it (#335).
+        private const val REQUEST_REGRANT = 4203
+
+        // The display names of the folders, by URI, as a JSON object: a
+        // folder that cannot be read keeps its name, and with it its
+        // prefix and default root in the graph (#335).
+        private const val KEY_NAMES = "folder_names"
         private const val PREFS = "folder_access"
         private const val KEY_URI = "tree_uri"
 
@@ -123,7 +139,8 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
             "savedFolder" -> result.success(savedFolder())
             "pickFolder" -> pickFolder(result)
             "savedMoreFolders" -> result.success(moreUris().map { describeFolder(it) })
-            "addFolder" -> pickFolder(result, add = true)
+            "addFolder" -> pickFolder(result, REQUEST_ADD)
+            "regrantFolder" -> pickFolder(result, REQUEST_REGRANT)
             "removeFolder" -> {
                 val uri = call.argument<String>("uri")
                 if (uri == null) {
@@ -299,12 +316,42 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         val permissions = activity.contentResolver.persistedUriPermissions
         val hasAccess = permissions.any { it.uri == uri && it.isReadPermission }
         val canWrite = permissions.any { it.uri == uri && it.isWritePermission }
+        // Without access the provider gives no name: the one kept when the
+        // folder could be read, else the end of the document ID.
+        val names = savedNames()
+        val name = if (hasAccess) {
+            displayName(uri, true).also {
+                if (names.optString(uriString, "") != it) {
+                    names.put(uriString, it)
+                    prefs.edit().putString(KEY_NAMES, names.toString()).apply()
+                }
+            }
+        } else {
+            names.optString(uriString, "").ifEmpty { displayName(uri, false) }
+        }
         return mapOf(
             "uri" to uriString,
-            "name" to displayName(uri, hasAccess),
+            "name" to name,
             "hasAccess" to hasAccess,
             "canWrite" to canWrite,
         )
+    }
+
+    /** The kept display names of the folders, by URI. */
+    private fun savedNames(): JSONObject =
+        try {
+            JSONObject(prefs.getString(KEY_NAMES, null) ?: "{}")
+        } catch (_: JSONException) {
+            JSONObject()
+        }
+
+    /** [names] without the folders that are not in the graph any more. */
+    private fun namesOf(names: JSONObject, inUse: Set<String>): String {
+        val kept = JSONObject()
+        for (key in names.keys()) {
+            if (key in inUse) kept.put(key, names.optString(key, ""))
+        }
+        return kept.toString()
     }
 
     /**
@@ -354,12 +401,16 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
     /** Takes the folder with [uriString] out of the further folders and gives back its access. */
     private fun removeFolder(uriString: String, result: MethodChannel.Result) {
         val kept = moreUris().filter { it != uriString }
-        if (!prefs.edit().putString(KEY_MORE, kept.joinToString("\n")).commit()) {
+        // Only a folder no other entry still uses loses its permission.
+        val inUse = setOfNotNull(prefs.getString(KEY_URI, null)) + kept
+        if (!prefs.edit()
+                .putString(KEY_MORE, kept.joinToString("\n"))
+                .putString(KEY_NAMES, namesOf(savedNames(), inUse))
+                .commit()
+        ) {
             result.error("save_failed", "Could not save the folders. Try again.", null)
             return
         }
-        // Only a folder no other entry still uses loses its permission.
-        val inUse = setOfNotNull(prefs.getString(KEY_URI, null)) + kept
         for (permission in activity.contentResolver.persistedUriPermissions) {
             if (permission.uri.toString() == uriString && uriString !in inUse) release(permission)
         }
@@ -381,11 +432,25 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
     }
 
     /**
+     * Whether [a] and [b] are the same folder, also when their URIs are
+     * written another way: the same provider and tree document ID (#335).
+     */
+    private fun sameTree(a: Uri, b: Uri): Boolean {
+        if (a == b) return true
+        if (a.authority != b.authority) return false
+        return try {
+            DocumentsContract.getTreeDocumentId(a) == DocumentsContract.getTreeDocumentId(b)
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    /**
      * The message for [uri] if it overlaps one of [others] (other than
      * itself), else null.
      */
     private fun overlapMessage(uri: Uri, others: List<String>): String? {
-        val other = others.firstOrNull { it != uri.toString() && overlaps(uri, Uri.parse(it)) }
+        val other = others.firstOrNull { !sameTree(uri, Uri.parse(it)) && overlaps(uri, Uri.parse(it)) }
             ?: return null
         // Names from the document IDs: the new folder has no persisted
         // permission yet.
@@ -394,7 +459,7 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         return "$name is inside $otherName or contains it. Choose folders that are not inside each other."
     }
 
-    private fun pickFolder(result: MethodChannel.Result, add: Boolean = false) {
+    private fun pickFolder(result: MethodChannel.Result, requestCode: Int = REQUEST_PICK) {
         if (pendingPick != null) {
             result.error("busy", "The folder picker is already open", null)
             return
@@ -407,7 +472,7 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         )
         try {
             @Suppress("DEPRECATION")
-            activity.startActivityForResult(intent, if (add) REQUEST_ADD else REQUEST_PICK)
+            activity.startActivityForResult(intent, requestCode)
         } catch (e: Exception) {
             pendingPick = null
             result.error("no_picker", e.message, null)
@@ -425,8 +490,13 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
      * recreation (#334).
      */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != REQUEST_PICK && requestCode != REQUEST_ADD) return false
+        if (requestCode != REQUEST_PICK && requestCode != REQUEST_ADD &&
+            requestCode != REQUEST_REGRANT
+        ) {
+            return false
+        }
         val add = requestCode == REQUEST_ADD
+        val regrant = requestCode == REQUEST_REGRANT
         val result = pendingPick
         pendingPick = null
 
@@ -435,14 +505,19 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
             result?.success(null)
             return true
         }
+        val all = listOfNotNull(prefs.getString(KEY_URI, null)) + moreUris()
+        // The graph's folder that was picked again, in its saved spelling.
+        val known = all.firstOrNull { sameTree(uri, Uri.parse(it)) }
+        if (regrant && known == null) {
+            // Choosing a folder again renews its access; it adds none.
+            result?.error("other_folder", "Choose the folder of the note again to allow writing to it.", null)
+            return true
+        }
         // A folder inside another of the graph's folders, or containing
         // one, is refused before any permission is taken (#334). Choosing
         // the first folder compares it with the further ones only: it
         // replaces the first.
-        val overlap = overlapMessage(
-            uri,
-            if (add) listOfNotNull(prefs.getString(KEY_URI, null)) + moreUris() else moreUris(),
-        )
+        val overlap = overlapMessage(uri, if (add || regrant) all else moreUris())
         if (overlap != null) {
             result?.error("overlaps", overlap, null)
             return true
@@ -468,21 +543,32 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         // Adding a folder (#334) puts it after the others and keeps them;
         // choosing a folder replaces the first one and keeps the further
         // ones, except the same folder.
+        // A folder of the graph picked again (to add or to write to it)
+        // adds nothing; if Android gave its URI in another spelling, the
+        // new spelling, whose permission was just taken, replaces the old.
         val first = prefs.getString(KEY_URI, null)
         val more = moreUris()
         val uriString = uri.toString()
-        val saved = if (add) {
-            val editor = prefs.edit()
-            if (uriString != first && uriString !in more) {
+        val names = savedNames().put(uriString, displayName(uri, true))
+        val editor = prefs.edit()
+        if (add || regrant) {
+            if (known == null) {
                 editor.putString(KEY_MORE, (more + uriString).joinToString("\n"))
+            } else if (known != uriString) {
+                if (known == first) editor.putString(KEY_URI, uriString)
+                editor.putString(KEY_MORE, more.map { if (it == known) uriString else it }.joinToString("\n"))
             }
-            editor.commit()
         } else {
-            prefs.edit()
+            editor
                 .putString(KEY_URI, uriString)
-                .putString(KEY_MORE, more.filter { it != uriString }.joinToString("\n"))
-                .commit()
+                .putString(KEY_MORE, more.filter { !sameTree(uri, Uri.parse(it)) }.joinToString("\n"))
         }
+        val inUse = if (add || regrant) {
+            all.map { if (it == known) uriString else it }.toSet() + uriString
+        } else {
+            setOf(uriString) + more.filter { !sameTree(uri, Uri.parse(it)) }
+        }
+        val saved = editor.putString(KEY_NAMES, namesOf(names, inUse)).commit()
         if (!saved) {
             if (!heldBefore) {
                 for (permission in resolver.persistedUriPermissions) {
@@ -498,7 +584,7 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         for (permission in resolver.persistedUriPermissions) {
             if (permission.uri.toString() !in keep) release(permission)
         }
-        result?.success(if (add) describeFolder(uriString) else savedFolder())
+        result?.success(if (add || regrant) describeFolder(uriString) else savedFolder())
         return true
     }
 

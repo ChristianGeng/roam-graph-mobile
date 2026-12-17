@@ -122,7 +122,9 @@ PartFiles partFiles(
 /// is kept as it is: one that overlaps the first folder's or an earlier
 /// set one gives null, and that folder cannot be read until the setting
 /// is changed. A root not set (a default) gets ` 2`, ` 3`... added until
-/// it overlaps no other. The first folder's root always stays.
+/// it overlaps no other; a default inside another root gives null too,
+/// since no suffix takes it out (`/notes/private 2` is still inside
+/// `/notes`). The first folder's root always stays.
 List<String?> distinctRoots(List<String> roots, {List<bool>? set}) {
   final chosen = set ?? List.filled(roots.length, false);
   final result = List<String?>.filled(roots.length, null);
@@ -137,6 +139,7 @@ List<String?> distinctRoots(List<String> roots, {List<bool>? set}) {
   }
   for (var i = 1; i < roots.length; i++) {
     if (chosen[i]) continue;
+    if (used.any((u) => rootInside(roots[i], u))) continue;
     var unique = roots[i];
     for (var n = 2; !free(unique); n++) {
       unique = '${roots[i]} $n';
@@ -216,7 +219,10 @@ FolderPlan planFolders({
         switch (rootOf(listed.folder, '')) {
           final PartRoot root when root.set => root,
           final root => (
-            root: previousRoots[listed.folder.uri] ?? root.root,
+            root: switch (previousRoots[listed.folder.uri]) {
+              final String previous when !isUnusedRoot(previous) => previous,
+              _ => root.root,
+            },
             set: false,
           ),
         },
@@ -226,6 +232,9 @@ FolderPlan planFolders({
     set: [for (final r in wanted) r.set],
   );
   final unread = <UnreadFolder>[];
+  // Every folder stays a part, also one that is not read: a folder that
+  // is not read now is not a folder taken out, and the prefixes of the
+  // others stay.
   final kept = <({ListedFolder listed, String root})>[];
   for (var i = 0; i < more.length; i++) {
     final listed = more[i];
@@ -241,6 +250,10 @@ FolderPlan planFolders({
         reason:
             'its folder on the computer with Emacs, $wantedRoot, '
             'overlaps $other; set another one',
+      ));
+      kept.add((
+        listed: (folder: listed.folder, entries: null, error: null),
+        root: unusedRoot(wantedRoot),
       ));
       continue;
     }
