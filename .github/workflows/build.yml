@@ -473,6 +473,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # windows-latest no longer has unzip on the PATH that flutter-action's
+      # setup.sh (Git Bash) uses to unpack the SDK (2026-12, #336).
+      - name: Install unzip
+        run: choco install unzip --no-progress -y
+
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
