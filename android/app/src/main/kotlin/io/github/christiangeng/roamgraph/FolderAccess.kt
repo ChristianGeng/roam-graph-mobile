@@ -45,9 +45,10 @@ import java.util.concurrent.Executors
  *   again. pickFolder() gives the same error for a folder that overlaps a
  *   further folder.
  * - regrantFolder({uri}) -> {uri, name, hasAccess, canWrite} after the user
- *   chose one of the graph's folders again (#335), so the app may write to
+ *   chose the graph's folder [uri] again (#335), so the app may write to
  *   it; the list of folders stays. Null if cancelled; error "other_folder"
- *   if the folder picked is none of the graph's.
+ *   if another folder was picked (also another of the graph's): then no
+ *   permission is taken and nothing is saved.
  * - removeFolder({uri}) -> true; the folder is no longer one of the further
  *   folders and its access is given back
  * - listFiles({uri, skipDirs}) -> [{path, uri, directory, modified, size}]
@@ -103,6 +104,11 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         // folder that cannot be read keeps its name, and with it its
         // prefix and default root in the graph (#335).
         private const val KEY_NAMES = "folder_names"
+
+        // The folder that the open picker chooses again (#335): kept in the
+        // preferences, so it survives a recreated activity as the request
+        // code does.
+        private const val KEY_REGRANT = "regrant_tree_uri"
         private const val PREFS = "folder_access"
         private const val KEY_URI = "tree_uri"
 
@@ -140,7 +146,22 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
             "pickFolder" -> pickFolder(result)
             "savedMoreFolders" -> result.success(moreUris().map { describeFolder(it) })
             "addFolder" -> pickFolder(result, REQUEST_ADD)
-            "regrantFolder" -> pickFolder(result, REQUEST_REGRANT)
+            "regrantFolder" -> {
+                val uri = call.argument<String>("uri")
+                if (uri == null) {
+                    result.error("bad_args", "uri is missing", null)
+                    return
+                }
+                if (pendingPick != null) {
+                    result.error("busy", "The folder picker is already open", null)
+                    return
+                }
+                if (!prefs.edit().putString(KEY_REGRANT, uri).commit()) {
+                    result.error("save_failed", "Could not save the folder. Try again.", null)
+                    return
+                }
+                pickFolder(result, REQUEST_REGRANT)
+            }
             "removeFolder" -> {
                 val uri = call.argument<String>("uri")
                 if (uri == null) {
@@ -475,6 +496,7 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
             activity.startActivityForResult(intent, requestCode)
         } catch (e: Exception) {
             pendingPick = null
+            if (requestCode == REQUEST_REGRANT) prefs.edit().remove(KEY_REGRANT).apply()
             result.error("no_picker", e.message, null)
         }
     }
@@ -499,6 +521,9 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         val regrant = requestCode == REQUEST_REGRANT
         val result = pendingPick
         pendingPick = null
+        // The folder a regrant asked for, taken once.
+        val target = if (regrant) prefs.getString(KEY_REGRANT, null) else null
+        if (regrant) prefs.edit().remove(KEY_REGRANT).apply()
 
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null) {
@@ -507,10 +532,17 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         }
         val all = listOfNotNull(prefs.getString(KEY_URI, null)) + moreUris()
         // The graph's folder that was picked again, in its saved spelling.
-        val known = all.firstOrNull { sameTree(uri, Uri.parse(it)) }
+        // A regrant takes only the folder it asked for, still in the graph.
+        val known = if (regrant) {
+            target?.takeIf { it in all && sameTree(uri, Uri.parse(it)) }
+        } else {
+            all.firstOrNull { sameTree(uri, Uri.parse(it)) }
+        }
         if (regrant && known == null) {
-            // Choosing a folder again renews its access; it adds none.
-            result?.error("other_folder", "Choose the folder of the note again to allow writing to it.", null)
+            // Another folder, also another of the graph's: no permission is
+            // taken, and nothing is saved.
+            val name = target?.let { displayName(Uri.parse(it), false) } ?: "the folder of the note"
+            result?.error("other_folder", "Choose $name again to allow writing to it.", null)
             return true
         }
         // A folder inside another of the graph's folders, or containing

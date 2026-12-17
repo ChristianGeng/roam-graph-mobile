@@ -99,9 +99,18 @@ class FakeTwoFolders extends FakeFolderAccess implements MoreFolders {
   /// How often a further folder was chosen again to write to it.
   int regrantCalls = 0;
 
+  /// What choosing a folder again gives regardless of [uri], as a
+  /// platform that took another of the graph's folders would; that folder
+  /// is then the one with new access.
+  ChosenFolder? regrantGives;
+
   @override
   Future<ChosenFolder?> regrantFolder(String uri) async {
     regrantCalls++;
+    if (regrantGives case final other?) {
+      more = [for (final f in more) f.uri == other.uri ? other : f];
+      return other;
+    }
     final chosen = picked2;
     if (chosen == null) return null;
     if (chosen.uri != uri) {
@@ -714,6 +723,54 @@ void main() {
       await tapText(tester, 'Remove');
       await tester.pumpAndSettle();
       expect(settings.settings.emacsRoamDirectories, isEmpty);
+    });
+  });
+
+  group('review round 3 of #335', () {
+    tearDown(() => UnsavedText.mark(_editor, false));
+
+    testWidgets('choosing another of the graph\'s folders again does not '
+        'count for the refused one', (tester) async {
+      const readOnly = ChosenFolder(
+        uri: 'content://tree/private',
+        name: 'org-private',
+        hasAccess: true,
+      );
+      const other = ChosenFolder(
+        uri: 'content://tree/other',
+        name: 'other',
+        hasAccess: true,
+        canWrite: true,
+      );
+      final access =
+          FakeTwoFolders(
+              saved: writableOrg,
+              files: someFiles(),
+              texts: {...someTexts, ...privateTexts},
+              more: [readOnly, other],
+              privateFiles: privateNotes(),
+            )
+            ..otherFiles = {other.uri: const []}
+            ..regrantGives = other;
+      await start(tester, access);
+      final store = lastWriter!.editor!.store;
+      final base = await store.read('@org-private/p.org');
+      UnsavedText.mark(_editor, true);
+      expect(
+        await store.replace('@org-private/p.org', base!, '${base.text}x\n'),
+        isA<NoWriteAccessToEdit>(),
+      );
+      await lastWriter!.allowWriting();
+      await tester.pumpAndSettle();
+      expect(access.regrantCalls, 1);
+      expect(
+        find.text('Choose org-private again to allow writing to it.'),
+        findsOneWidget,
+      );
+      expect(
+        await store.replace('@org-private/p.org', base, '${base.text}x\n'),
+        isA<NoWriteAccessToEdit>(),
+      );
     });
   });
 

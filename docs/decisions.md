@@ -5630,8 +5630,10 @@ Numbered 164: #314 took 163.
 - **Write access, history:** an edit checks the write access of the
   note's own folder, and "Choose it again" picks that folder: for a
   further folder it renews that folder's access (`regrantFolder`, a
-  request code of its own on Android) and adds nothing; another folder
-  picked there is refused. It is not held back by the text not saved of
+  request code of its own on Android, which also keeps the folder asked
+  for across a recreated activity) and adds nothing; another folder picked
+  there, also another of the graph's, is refused without taking any
+  access. It is not held back by the text not saved of
   the editor whose save was refused. The edit
   history of a further folder's note is kept under that folder's URI and
   the note's path in it, not under the prefix, which can pass to another

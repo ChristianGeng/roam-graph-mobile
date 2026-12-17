@@ -1471,9 +1471,24 @@ class _FolderScreenState extends State<FolderScreen>
       }
       if (chosen == null) {
         _show(generation, previous.$1, previous.$2, previous.$3);
-      } else {
-        await _index(generation, folder);
+        return;
       }
+      // Only the folder asked for. Android may give it in another
+      // spelling of its URI, which then replaces the saved one: the folder
+      // asked for is then no longer saved under [uri].
+      if (chosen.uri != uri &&
+          (await access.savedMoreFolders()).any((f) => f.uri == uri)) {
+        _refusedFolder = uri;
+        _show(generation, previous.$1, previous.$2, previous.$3);
+        final name = _moreFolders
+                .where((f) => f.uri == uri)
+                .firstOrNull
+                ?.name ??
+            'the folder of the note';
+        if (mounted) _tell('Choose $name again to allow writing to it.');
+        return;
+      }
+      await _index(generation, folder);
     });
   }
 
