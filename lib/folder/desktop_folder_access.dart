@@ -18,7 +18,7 @@ import 'package:path_provider/path_provider.dart';
 import 'folder_access.dart';
 import 'org_files.dart';
 
-class DesktopFolderAccess implements FolderAccess {
+class DesktopFolderAccess implements FolderAccess, MoreFolders {
   const DesktopFolderAccess({this.statePath, this.pick});
 
   /// The file that remembers the chosen folder; by default `folder.json`
@@ -71,30 +71,170 @@ class DesktopFolderAccess implements FolderAccess {
   static String _unique() =>
       '${DateTime.now().microsecondsSinceEpoch}-${_counter++}';
 
-  @override
-  Future<ChosenFolder?> savedFolder() async {
+  /// The saved state: the first folder (`path`, as it always was, so a
+  /// state file from before several folders is read as it is) and the
+  /// further ones (`more`, #334). Nothing saved gives no folder.
+  Future<({String? path, List<String> more})> _saved() async {
     try {
       final file = await _state();
-      if (!await file.exists()) return null;
+      if (!await file.exists()) return (path: null, more: <String>[]);
       final json = jsonDecode(await file.readAsString());
-      final path = json is Map ? json['path'] : null;
-      return path is String && path.isNotEmpty ? _folder(path) : null;
+      if (json is! Map) return (path: null, more: <String>[]);
+      final path = json['path'];
+      final more = json['more'];
+      return (
+        path: path is String && path.isNotEmpty ? path : null,
+        more: [
+          if (more is List)
+            for (final item in more)
+              if (item is String && item.isNotEmpty) item,
+        ],
+      );
     } on Object {
-      return null;
+      return (path: null, more: <String>[]);
     }
+  }
+
+  /// Writes the state: to a new file first, which then replaces the old
+  /// one, so a write that stops half way leaves the old state.
+  Future<void> _save(String? path, List<String> more) async {
+    final file = await _state();
+    await file.parent.create(recursive: true);
+    final temp = File('${file.path}.${_unique()}.tmp');
+    await temp.writeAsString(
+        jsonEncode({'path': ?path, if (more.isNotEmpty) 'more': more}),
+        flush: true);
+    await temp.rename(file.path);
+  }
+
+  /// The last change of the saved folders; each change waits for it.
+  static Future<void> _lastChange = Future.value();
+
+  /// Runs [change] (read the state, change it, write it) after every
+  /// change started before it, so two quick changes, such as two removes,
+  /// do not undo each other.
+  static Future<T> _serially<T>(Future<T> Function() change) {
+    final result = _lastChange.then((_) => change());
+    _lastChange = result.then((_) {}, onError: (_) {});
+    return result;
+  }
+
+  /// [path] for comparing folders: slashes, no slash at the end, and on
+  /// Windows in lower case.
+  static String _comparable(String path) {
+    var clean = Directory(path).absolute.path.replaceAll('\\', '/');
+    while (clean.length > 1 && clean.endsWith('/')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    return Platform.isWindows ? clean.toLowerCase() : clean;
+  }
+
+  /// Whether the folders [a] and [b] are the same or one is inside the
+  /// other (#334).
+  static bool overlaps(String a, String b) {
+    final x = _comparable(a);
+    final y = _comparable(b);
+    bool inside(String inner, String outer) =>
+        inner.startsWith(outer.endsWith('/') ? outer : '$outer/');
+    return x == y || inside(x, y) || inside(y, x);
+  }
+
+  /// Whether [a] and [b] are the same folder, also when written another
+  /// way (a slash at the end; on Windows another case).
+  static bool sameFolder(String a, String b) =>
+      _comparable(a) == _comparable(b);
+
+  /// Refuses [path] if it is inside one of [others] or contains one
+  /// (#334): the notes would be read twice. The same folder, in any
+  /// spelling, is not refused. Symbolic links are not resolved.
+  static void _refuseOverlap(String path, Iterable<String> others) {
+    for (final other in others) {
+      if (!sameFolder(other, path) && overlaps(path, other)) {
+        throw PlatformException(
+          code: 'overlaps',
+          message: '${_name(path)} is inside ${_name(other)} or contains '
+              'it. Choose folders that are not inside each other.',
+        );
+      }
+    }
+  }
+
+  Future<String?> _pickPath() async {
+    final path = await (pick ?? () => getDirectoryPath(
+          confirmButtonText: 'Use this folder',
+        ))();
+    return path == null || path.isEmpty ? null : path;
+  }
+
+  @override
+  Future<ChosenFolder?> savedFolder() async {
+    final path = (await _saved()).path;
+    return path == null ? null : _folder(path);
   }
 
   @override
   Future<ChosenFolder?> pickFolder() async {
-    final path = await (pick ?? () => getDirectoryPath(
-          confirmButtonText: 'Use this folder',
-        ))();
-    if (path == null || path.isEmpty) return null;
-    final file = await _state();
-    await file.parent.create(recursive: true);
-    await file.writeAsString(jsonEncode({'path': path}), flush: true);
-    return _folder(path);
+    final path = await _pickPath();
+    if (path == null) return null;
+    // The further folders stay; a folder already among them is the first
+    // now, not both. A folder inside one of them, or containing one, is
+    // refused.
+    return _serially(() async {
+      final saved = await _saved();
+      _refuseOverlap(path, saved.more);
+      await _save(path, [
+        for (final other in saved.more)
+          if (!sameFolder(other, path)) other,
+      ]);
+      return _folder(path);
+    });
   }
+
+  @override
+  Future<List<ChosenFolder>> savedMoreFolders() async =>
+      [for (final path in (await _saved()).more) _folder(path)];
+
+  @override
+  Future<ChosenFolder?> addFolder() async {
+    final path = await _pickPath();
+    if (path == null) return null;
+    return _serially(() async {
+      final saved = await _saved();
+      // The same folder twice, or one inside another, would be the same
+      // notes twice.
+      _refuseOverlap(path, [?saved.path, ...saved.more]);
+      // Already in the graph, in any spelling: nothing changes.
+      for (final known in [?saved.path, ...saved.more]) {
+        if (sameFolder(known, path)) return _folder(known);
+      }
+      await _save(saved.path, [...saved.more, path]);
+      return _folder(path);
+    });
+  }
+
+  /// On the desktop the access is the file system's: choosing the folder
+  /// again only checks it is the same one, and reads its access anew.
+  @override
+  Future<ChosenFolder?> regrantFolder(String uri) async {
+    final path = await _pickPath();
+    if (path == null) return null;
+    if (!sameFolder(path, uri)) {
+      throw PlatformException(
+        code: 'other_folder',
+        message: 'Choose ${_name(uri)} again to allow writing to it.',
+      );
+    }
+    return _folder(uri);
+  }
+
+  @override
+  Future<void> removeFolder(String uri) => _serially(() async {
+        final saved = await _saved();
+        await _save(saved.path, [
+          for (final other in saved.more)
+            if (other != uri) other,
+        ]);
+      });
 
   @override
   Future<List<FolderFile>> listFiles(ChosenFolder folder) async {

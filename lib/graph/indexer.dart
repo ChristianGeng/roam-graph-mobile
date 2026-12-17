@@ -76,7 +76,10 @@ RoamGraph updateIndex(
       final file = parseRoamFile(
         path,
         text,
-        root: db.root,
+        // With several notes folders, the file's absolute path is below
+        // its own part's root (#334).
+        root: db.parts.length > 1 ? '' : db.root,
+        absolute: db.parts.length > 1 ? db.absolutePath(path) : null,
         linkTypes: linkTypes,
       );
       if (file.error != null) {

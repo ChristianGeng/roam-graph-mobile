@@ -8,6 +8,11 @@ text on GitHub repeats the entries it contains, with its version. For the
 entries before the changelog existed, the version is given at the end of
 each entry.
 
+## 2026-12-17: Several notes folders in one graph ([#335](https://github.com/ChristianGeng/roam-graph-mobile/pull/335))
+
+- Added: "Add notes folder" in "Folder and index" reads another folder (for example the private notes) into the same graph. Links across folders work, each note records its folder, and an ID found in two folders is reported. "Notes folder on the computer with Emacs" can be set for each further folder there.
+- Changed: the folder chosen so far stays the first folder; nothing has to be set again. A folder inside another of the graph's folders, or an Emacs folder inside another folder's, is refused with a message. A folder that cannot be read is named in "Folder and index" and can be removed there; the others are still read. "Choose it again" after a refused edit in an added folder renews that folder's write access. Closes #334.
+
 ## 2026-11-27: A LaTeX tag in the middle of an align row is drawn at the row's end ([#325](https://github.com/ChristianGeng/roam-graph-mobile/pull/325))
 
 - Fixed: a `\tag{...}` that stands before the last term of a formula row (`a &= b \tag{1} + c`) is now drawn after the row, as amsmath and KaTeX place it, not in the middle. Tags at the end of a row, in braces, in a nested environment (`cases`) or in a comment are drawn where they stand, as before. Closes #313.

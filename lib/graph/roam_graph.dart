@@ -5,6 +5,8 @@
 /// laptop. The parser that fills it is `org_roam_parser.dart`.
 library;
 
+import 'notes_parts.dart';
+
 /// A node: a file or a heading with an `:ID:` property, as org-roam stores
 /// it in its `nodes` table.
 class RoamNode {
@@ -191,6 +193,7 @@ class RoamGraph {
     required this.allNodes,
     required this.failedFiles,
     required this.fileMtimes,
+    this.parts = const [],
   });
 
   /// Builds the graph from parsed files.
@@ -204,6 +207,7 @@ class RoamGraph {
   factory RoamGraph.fromFiles(
     Iterable<RoamFileData> files, {
     Map<String, List<String>> duplicateIds = const {},
+    List<NotesPart> parts = const [],
   }) {
     final all = files.toList()..sort((a, b) => a.path.compareTo(b.path));
     final sorted = [
@@ -240,8 +244,17 @@ class RoamGraph {
       failedFiles: {
         for (final file in all) file.path: ?file.error,
       },
+      parts: parts,
     );
   }
+
+  /// The notes folders the graph reads (#334), the first one first; empty
+  /// when the graph does not know them (a graph built from files only).
+  final List<NotesPart> parts;
+
+  /// The part the file at [path] comes from, or null when [parts] is
+  /// empty. [path] is a path of [files], or a node's [RoamNode.file].
+  NotesPart? partOf(String path) => partOfPath(parts, path);
 
   /// Paths of the parsed files, relative to `roam/`. Without [failedFiles],
   /// which org-roam does not store either.
@@ -299,6 +312,7 @@ class RoamGraph {
       ],
       failedFiles: failedFiles,
       fileMtimes: fileMtimes,
+      parts: parts,
     );
   }
 

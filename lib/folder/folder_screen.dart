@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show ProcessException;
+import 'dart:io' show FileSystemException, ProcessException;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,6 +25,7 @@ import '../edit/node_picker.dart';
 import '../edit/note_editor.dart';
 import '../edit/unsaved_text.dart';
 import '../graph/graph_index.dart';
+import '../graph/notes_parts.dart';
 import '../graph/roam_db.dart' show TextHit;
 import '../graph/roam_graph.dart';
 import '../graph_view/graph_screen.dart';
@@ -38,6 +39,7 @@ import '../settings/keys.dart';
 import '../settings/view_settings.dart';
 import 'folder_access.dart';
 import 'folder_report.dart';
+import 'more_parts.dart';
 import 'org_files.dart';
 
 /// Builds the graph view, for [FolderScreen.graphScreen].
@@ -189,8 +191,121 @@ class _FolderScreenState extends State<FolderScreen>
   }
 
   /// The setting "Notes folder on the computer with Emacs" that the latest
-  /// scan used (#303); null before the first scan reads it.
+  /// scan used (#303), for the first folder and the further ones (#334), as
+  /// [_rootsKey] gives it; null before the first scan reads it.
   String? _roamDirectorySetting;
+
+  /// The settings that decide the database roots, as one value to compare:
+  /// the Emacs folder of the first notes folder and of each further one.
+  static String _rootsKey(ViewSettings settings) => jsonEncode([
+        settings.emacsRoamDirectory,
+        [
+          for (final entry in settings.emacsRoamDirectories.entries)
+            [entry.key, entry.value],
+        ]..sort((a, b) => a[0].compareTo(b[0])),
+      ]);
+
+  /// The further notes folders of the latest scan (#334) that were read,
+  /// and those whose notes are not in the graph, with the reason.
+  List<ChosenFolder> _moreFolders = const [];
+  List<UnreadFolder> _unreadFolders = const [];
+
+  /// The further folders of the latest scan that were read, with their
+  /// files, directories and part (#334).
+  List<PartFiles> _further = const [];
+
+  /// The parts of the latest scan (#334).
+  List<NotesPart> _parts = const [];
+
+  /// The roots of the folders the index holds, by URI: a folder that
+  /// cannot be listed keeps its root, so the index stays (#334). The one
+  /// source for the scan and for the check for changes.
+  static Map<String, String> _markedRoots(IndexedFolder? indexed) =>
+      indexed == null ? const {} : markedRoots(indexed.folder, indexed.root);
+
+  /// The further folder whose write access an edit lacked, for "Choose
+  /// it again"; null for the first folder.
+  String? _refusedFolder;
+
+  /// The folder access for further folders, if this platform has one.
+  MoreFolders? get _moreAccess => switch (widget.folderAccess) {
+        final MoreFolders access => access,
+        _ => null,
+      };
+
+  /// The further folders saved, each listed. A folder that is no longer
+  /// readable, or whose listing fails (on the desktop a subfolder that
+  /// cannot be read), has no entries; the others are still read.
+  Future<List<ListedFolder>> _listMoreFolders() async {
+    final saved = await _moreAccess?.savedMoreFolders() ?? const [];
+    return [for (final folder in saved) await _listFolder(folder)];
+  }
+
+  Future<ListedFolder> _listFolder(ChosenFolder folder) async {
+    if (!folder.hasAccess) return (folder: folder, entries: null, error: null);
+    try {
+      return (
+        folder: folder,
+        entries: await widget.folderAccess.listFiles(folder),
+        error: null,
+      );
+    } on PlatformException {
+      return (folder: folder, entries: null, error: null);
+    } on FileSystemException catch (e) {
+      return (
+        folder: folder,
+        entries: null,
+        error: 'it could not be listed: ${e.message}'
+            '${e.path == null ? '' : ' (${e.path})'}',
+      );
+    }
+  }
+
+  /// The folders of the graph (#334) for the first folder [folder], listed
+  /// as [entries] with its notes at [prefix], and the further folders
+  /// [more], under [settings].
+  FolderPlan _planFor(
+    ChosenFolder folder,
+    List<FolderFile> entries,
+    String prefix,
+    ViewSettings settings,
+    List<ListedFolder> more,
+    Map<String, String> previousRoots,
+  ) {
+    final windows = defaultTargetPlatform == TargetPlatform.windows;
+    PartRoot rootOf(ChosenFolder f, String roam, String setting) => (
+          root: databaseRoot(
+            setting: setting,
+            folderUri: f.uri,
+            folderName: f.name,
+            roamPrefix: roam,
+            desktop: isDesktop,
+            windows: windows,
+          ),
+          set: cleanRoot(setting) != null,
+        );
+    return planFolders(
+      first: folder,
+      firstRoot: rootOf(folder, prefix, settings.emacsRoamDirectory),
+      reserved: reservedPrefixes([
+        for (final entry in entries)
+          if (entry.path.startsWith(prefix))
+            entry.path.substring(prefix.length),
+      ]),
+      more: more,
+      rootOf: (f, roam) =>
+          rootOf(f, roam, settings.emacsRootOf(f.uri, first: false)),
+      previousRoots: previousRoots,
+    );
+  }
+
+  /// The further folder that the note at [path] is from, if it was read.
+  PartFiles? _partFilesOf(String path) {
+    for (final part in _further) {
+      if (path.startsWith(part.part.prefix)) return part;
+    }
+    return null;
+  }
 
   /// When the setting changes, the folder is indexed again: the index then
   /// holds another root, so it is rebuilt with every path below the new
@@ -198,7 +313,7 @@ class _FolderScreenState extends State<FolderScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final setting = ViewSettingsScope.of(context).emacsRoamDirectory;
+    final setting = _rootsKey(ViewSettingsScope.of(context));
     final used = _roamDirectorySetting;
     if (used != null && setting != used) {
       _roamDirectorySetting = setting;
@@ -252,16 +367,44 @@ class _FolderScreenState extends State<FolderScreen>
       }
       final files = selectRoamFiles(folder.name, entries);
       final prefix = roamPrefix(folder.name, entries);
+      // The further folders (#334), listed the same way: another set of
+      // folders or parts, or a change in one of them, is a change.
+      final more = await _listMoreFolders();
+      // The roots of folders not read come from the index, as for a scan.
+      final indexed = await widget.graphIndex.indexedFolder();
+      if (!mounted ||
+          generation != _generation ||
+          _status != _Status.indexed ||
+          UnsavedText.any) {
+        return;
+      }
+      final plan = files == null || prefix == null
+          ? null
+          : _planFor(folder, entries, prefix, ViewSettingsScope.read(context),
+              more, _markedRoots(indexed));
       final changed = files == null ||
           prefix == null ||
+          plan == null ||
+          !listEquals(plan.parts, _parts) ||
+          !_sameSet([for (final f in plan.further) f.folder.uri],
+              [for (final f in _moreFolders) f.uri]) ||
+          !_sameSet([for (final f in plan.unread) f.folder.uri],
+              [for (final f in _unreadFolders) f.folder.uri]) ||
           _changedSinceScan({
             for (final file in files)
               file.path.substring(prefix.length): file.modified,
+            for (final f in plan.further)
+              for (final file in f.files.values) file.path: file.modified,
           }) ||
-          !_sameSet(conflictCopies(entries), _result.conflicts);
+          !_sameSet([
+            ...conflictCopies(entries),
+            for (final f in plan.further) ...f.conflicts,
+          ], _result.conflicts);
       if (changed) await _rescan();
     } on PlatformException {
       // Not now; the next check or "Scan again" tries again.
+    } on FileSystemException {
+      // The same on the desktop, where a folder is read with dart:io.
     } finally {
       _checking = false;
     }
@@ -329,7 +472,7 @@ class _FolderScreenState extends State<FolderScreen>
   late final _writer = NoteWriter(
     create: _createNote,
     createFile: _createRoamFile,
-    allowWriting: _choose,
+    allowWriting: _allowWriting,
     editor: NoteEditor(
       store: _FolderNoteStore(this),
       history: widget.editHistory,
@@ -867,7 +1010,10 @@ class _FolderScreenState extends State<FolderScreen>
     if (folder == null || dir == null) {
       return const CreateFailed('No folder is indexed.');
     }
-    if (!folder.canWrite) return const NoWriteAccess();
+    if (!folder.canWrite) {
+      _refusedFolder = null;
+      return const NoWriteAccess();
+    }
     try {
       await widget.folderAccess
           .createFile(dir, fileName, Uint8List.fromList(utf8.encode(text)));
@@ -894,7 +1040,10 @@ class _FolderScreenState extends State<FolderScreen>
     if (folder == null || _roamDir == null) {
       return const CreateFailed('No folder is indexed.');
     }
-    if (!folder.canWrite) return const NoWriteAccess();
+    if (!folder.canWrite) {
+      _refusedFolder = null;
+      return const NoWriteAccess();
+    }
     final clean = normalizePath(path);
     if (clean.isEmpty || clean == '..' || clean.startsWith('../') ||
         clean.startsWith('/')) {
@@ -1031,7 +1180,16 @@ class _FolderScreenState extends State<FolderScreen>
       _result,
     );
     return _guard((generation) async {
-      final folder = await widget.folderAccess.pickFolder();
+      final ChosenFolder? folder;
+      try {
+        folder = await widget.folderAccess.pickFolder();
+      } on PlatformException catch (e) {
+        // A folder inside a further folder, or containing one (#334).
+        if (e.code != 'overlaps') rethrow;
+        _show(generation, previous.$1, previous.$2, previous.$3);
+        if (mounted) _tell(e.message ?? e.code);
+        return;
+      }
       if (folder == null) {
         _show(generation, previous.$1, previous.$2, previous.$3);
       } else {
@@ -1090,18 +1248,33 @@ class _FolderScreenState extends State<FolderScreen>
     // Paths in the graph are relative to roam/, as in org-roam.
     final prefix = roamPrefix(folder.name, entries)!;
     // The database stores them below this root, as org-roam does (#303).
-    final setting = (await settings).emacsRoamDirectory;
+    final viewSettings = await settings;
+    final setting = _rootsKey(viewSettings);
     if (generation == _generation) _roamDirectorySetting = setting;
-    final root = databaseRoot(
-      setting: setting,
-      folderUri: folder.uri,
-      folderName: folder.name,
-      roamPrefix: prefix,
-      desktop: isDesktop,
-      windows: defaultTargetPlatform == TargetPlatform.windows,
+    // The further notes folders (#334) are parts of the same graph, each
+    // with a root of its own. A folder that cannot be listed stays a part,
+    // with the root the index has for it, so its absence does not rebuild
+    // the index of the others.
+    final more = await _listMoreFolders();
+    final index = widget.graphIndex;
+    final indexed = await index.indexedFolder();
+    final plan = _planFor(
+      folder,
+      entries,
+      prefix,
+      viewSettings,
+      more,
+      _markedRoots(indexed),
     );
+    // What the index stores: one root for one folder, as before; else all
+    // the parts. Its folder is the URIs of all folders.
+    final root = plan.root;
+    final folderKey = plan.key;
+    // No further folder's path meets one of the first folder: a prefix is
+    // never the first part of one of its paths (reservedPrefixes).
     final byPath = {
       for (final file in files) file.path.substring(prefix.length): file,
+      for (final f in plan.further) ...f.files,
     };
     final listing = {
       for (final MapEntry(key: path, value: file) in byPath.entries)
@@ -1109,9 +1282,7 @@ class _FolderScreenState extends State<FolderScreen>
     };
     // Read only what is new or changed since the last time, unless the
     // index is rebuilt or holds another folder's files.
-    final index = widget.graphIndex;
-    final replace = rebuild ||
-        await index.indexedFolder() != (folder: folder.uri, root: root);
+    final replace = rebuild || indexed != (folder: folderKey, root: root);
     // Notes saved by an edit (#35), even if their folder reports the same
     // modification time as before. They stay in [_mustRead] until an
     // update has stored them, so a failed or superseded scan keeps them.
@@ -1137,7 +1308,7 @@ class _FolderScreenState extends State<FolderScreen>
     // old root, but scan again; the new scan reads the new value. Before
     // the first scan stored the setting it used, the screen ignored the
     // change; after that, it has already started a scan for it.
-    final latest = ViewSettingsScope.read(context).emacsRoamDirectory;
+    final latest = _rootsKey(ViewSettingsScope.read(context));
     if (latest != setting) {
       if (_roamDirectorySetting == latest) return;
       _roamDirectorySetting = latest;
@@ -1163,7 +1334,7 @@ class _FolderScreenState extends State<FolderScreen>
       graph = shown;
     } else {
       graph = await index.update(listing, contents,
-          folder: folder.uri, root: root, replace: replace);
+          folder: folderKey, root: root, replace: replace);
       _lastUpdate = graph;
     }
     _mustRead.removeAll(forced);
@@ -1183,6 +1354,10 @@ class _FolderScreenState extends State<FolderScreen>
         for (final entry in entries)
           if (entry.isDirectory) entry.path: entry.uri,
       };
+      _further = plan.further;
+      _parts = plan.parts;
+      _moreFolders = [for (final f in plan.further) f.folder];
+      _unreadFolders = plan.unread;
       _scans++;
       // roam/ itself: the folder, or its roam/ subfolder.
       _roamDir = prefix.isEmpty
@@ -1196,8 +1371,129 @@ class _FolderScreenState extends State<FolderScreen>
         (
           graph: graph,
           unreadable: unreadable,
-          conflicts: conflictCopies(entries),
+          conflicts: [
+            ...conflictCopies(entries),
+            for (final f in plan.further) ...f.conflicts,
+          ],
         ));
+  }
+
+  /// Opens the folder picker to add a further notes folder to the graph
+  /// (#334), then indexes. If the user cancels, nothing changes; a folder
+  /// inside one of the graph's folders, or containing one, is refused with
+  /// a message. Not while an editor has text not saved yet, as for the
+  /// check for changes: the parts of the graph would change under it.
+  Future<void> _addFolder() {
+    final access = _moreAccess;
+    final folder = _folder;
+    if (access == null || folder == null || _unsavedText()) {
+      return Future.value();
+    }
+    final previous = (
+      _status == _Status.loading ? _settled : _status,
+      _folder,
+      _result,
+    );
+    return _guard((generation) async {
+      final ChosenFolder? added;
+      try {
+        added = await access.addFolder();
+      } on PlatformException catch (e) {
+        if (e.code != 'overlaps') rethrow;
+        _show(generation, previous.$1, previous.$2, previous.$3);
+        if (mounted) _tell(e.message ?? e.code);
+        return;
+      }
+      if (added == null) {
+        _show(generation, previous.$1, previous.$2, previous.$3);
+      } else {
+        await _index(generation, folder);
+      }
+    });
+  }
+
+  /// Takes the further notes folder with the URI [uri] out of the graph
+  /// (#334); its notes leave the index at the next scan, its files stay.
+  /// Its "Notes folder on the computer with Emacs" is forgotten, so adding
+  /// it again starts without it. Not while an editor has text not saved
+  /// yet.
+  Future<void> _removeFolder(String uri) {
+    final access = _moreAccess;
+    final folder = _folder;
+    if (access == null || folder == null || _unsavedText()) {
+      return Future.value();
+    }
+    return _guard((generation) async {
+      await access.removeFolder(uri);
+      if (mounted) await forgetRoamDirectoryOfFolder(context, uri);
+      await _index(generation, folder);
+    });
+  }
+
+  /// Whether an editor has text not saved yet; if so, says so.
+  bool _unsavedText() {
+    if (!UnsavedText.any) return false;
+    _tell('A note has changes not saved yet. Save or close it first.');
+    return true;
+  }
+
+  /// "Choose the folder again" after an edit was refused for lack of
+  /// write access: the folder of that note, the first one or a further
+  /// one (#334). For a further folder it renews that folder's access
+  /// (#335), not an add; the editor whose save was refused has text not
+  /// saved, which must not block it.
+  Future<void> _allowWriting() {
+    final refused = _refusedFolder;
+    _refusedFolder = null;
+    return refused == null ? _choose() : _regrantFolder(refused);
+  }
+
+  /// Opens the picker to choose the further folder [uri] again, then
+  /// indexes, so its notes have the new access.
+  Future<void> _regrantFolder(String uri) {
+    final access = _moreAccess;
+    final folder = _folder;
+    if (access == null || folder == null) return Future.value();
+    final previous = (
+      _status == _Status.loading ? _settled : _status,
+      _folder,
+      _result,
+    );
+    return _guard((generation) async {
+      final ChosenFolder? chosen;
+      try {
+        chosen = await access.regrantFolder(uri);
+      } on PlatformException catch (e) {
+        if (e.code != 'other_folder') rethrow;
+        // Still refused: the next "Choose it again" asks for it again.
+        _refusedFolder = uri;
+        _show(generation, previous.$1, previous.$2, previous.$3);
+        if (mounted) _tell(e.message ?? e.code);
+        return;
+      }
+      if (chosen == null) {
+        // Cancelled: the same.
+        _refusedFolder = uri;
+        _show(generation, previous.$1, previous.$2, previous.$3);
+        return;
+      }
+      // Only the folder asked for. Android may give it in another
+      // spelling of its URI, which then replaces the saved one: the folder
+      // asked for is then no longer saved under [uri].
+      if (chosen.uri != uri &&
+          (await access.savedMoreFolders()).any((f) => f.uri == uri)) {
+        _refusedFolder = uri;
+        _show(generation, previous.$1, previous.$2, previous.$3);
+        final name = _moreFolders
+                .where((f) => f.uri == uri)
+                .firstOrNull
+                ?.name ??
+            'the folder of the note';
+        if (mounted) _tell('Choose $name again to allow writing to it.');
+        return;
+      }
+      await _index(generation, folder);
+    });
   }
 
   /// Runs [work] with the spinner showing, and shows its error if it fails.
@@ -1426,6 +1722,7 @@ class _FolderScreenState extends State<FolderScreen>
               problemsKey: _problemsKey,
             ),
             Text('Folder: ${_folder?.name}'),
+            ..._moreFoldersSection(sheetContext),
             OutlinedButton(
                 onPressed: _rescan, child: const Text('Scan again')),
             TextButton(
@@ -1442,6 +1739,66 @@ class _FolderScreenState extends State<FolderScreen>
         ),
       ),
     );
+  }
+
+  /// The further notes folders of the graph (#334) in the sheet: each with
+  /// the notes folder on the computer with Emacs (#303) and a way to take
+  /// it out, and a button to add one. Nothing where the platform has no
+  /// further folders.
+  List<Widget> _moreFoldersSection(BuildContext sheetContext) {
+    if (_moreAccess == null) return const [];
+    final settings = ViewSettingsScope.of(sheetContext);
+    return [
+      for (final f in _moreFolders)
+        Column(
+          key: ValueKey('more-folder-${f.uri}'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Further folder: ${f.name}'),
+            Wrap(
+              alignment: WrapAlignment.center,
+              children: [
+                TextButton(
+                  onPressed: () => chooseRoamDirectoryOfFolder(sheetContext, f.uri),
+                  child: Text(settings.emacsRoamDirectories[f.uri] == null
+                      ? 'Folder with Emacs: not set'
+                      : 'Folder with Emacs: ${settings.emacsRoamDirectories[f.uri]}'),
+                ),
+                TextButton(
+                  onPressed: () => _removeFolder(f.uri),
+                  child: const Text('Remove'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      for (final (:folder, :reason) in _unreadFolders)
+        Wrap(
+          key: ValueKey('unread-folder-${folder.uri}'),
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text('Not read: ${folder.name} ($reason) '),
+            TextButton(
+              onPressed: () =>
+                  chooseRoamDirectoryOfFolder(sheetContext, folder.uri),
+              child: Text(settings.emacsRoamDirectories[folder.uri] == null
+                  ? 'Folder with Emacs: not set'
+                  : 'Folder with Emacs: '
+                      '${settings.emacsRoamDirectories[folder.uri]}'),
+            ),
+            TextButton(
+              onPressed: () => _removeFolder(folder.uri),
+              child: const Text('Remove'),
+            ),
+          ],
+        ),
+      TextButton(
+        key: const ValueKey('add-folder'),
+        onPressed: _addFolder,
+        child: const Text('Add notes folder'),
+      ),
+    ];
   }
 
   Widget _body(BuildContext context) {
@@ -1509,25 +1866,34 @@ class _FolderScreenState extends State<FolderScreen>
 
 /// The files of the chosen folder at the latest scan, for images in notes
 /// (#46): what [FolderAccess.listFiles] listed, read with
-/// [FolderAccess.readFiles] by content URI.
+/// [FolderAccess.readFiles] by content URI. A path of a further folder
+/// (#334) is looked up in that folder.
 class _FolderNoteFiles implements NoteFiles {
   _FolderNoteFiles(this._state);
 
   final _FolderScreenState _state;
 
-  /// [path], relative to roam/, as a path relative to the chosen folder.
-  String _inFolder(String path) =>
-      normalizePath('${_state._roamPrefix}$path');
+  /// [path], an app path, as a path relative to its folder, and that
+  /// folder's files.
+  (String, Map<String, FolderFile>) _inFolder(String path) {
+    final part = _state._partFilesOf(path);
+    return part == null
+        ? (normalizePath('${_state._roamPrefix}$path'), _state._folderFiles)
+        : (normalizePath(part.inFolder(path)), part.folderFiles);
+  }
 
   @override
   bool reaches(String path) {
-    final inFolder = _inFolder(path);
+    final (inFolder, _) = _inFolder(path);
     return inFolder != '..' && !inFolder.startsWith('../');
   }
 
   @override
-  FolderFile? find(String path) =>
-      reaches(path) ? _state._folderFiles[_inFolder(path)] : null;
+  FolderFile? find(String path) {
+    if (!reaches(path)) return null;
+    final (inFolder, files) = _inFolder(path);
+    return files[inFolder];
+  }
 
   @override
   int version(FolderFile file) =>
@@ -1575,9 +1941,12 @@ class _FolderNoteStore implements NoteStore {
     final folder = _state._folder;
     final file = _state._roamFiles[path];
     if (folder == null || file == null) return const NoteGone();
-    if (!folder.canWrite) return const NoWriteAccessToEdit();
+    // The note's own folder (#334): its write access, its directories.
+    final part = _state._partFilesOf(path);
+    if (!_canWrite(folder, part)) return const NoWriteAccessToEdit();
     final slash = file.path.lastIndexOf('/');
-    final dir = _state._dirs[slash < 0 ? '' : file.path.substring(0, slash)];
+    final dir = (part?.dirs ??
+        _state._dirs)[slash < 0 ? '' : file.path.substring(0, slash)];
     if (dir == null) return const SaveFailed('Its folder was not found.');
     try {
       await _access.replaceFile(
@@ -1610,7 +1979,9 @@ class _FolderNoteStore implements NoteStore {
     final folder = _state._folder;
     final file = _state._roamFiles[path];
     if (folder == null || file == null) return const NoteGone();
-    if (!folder.canWrite) return const NoWriteAccessToEdit();
+    if (!_canWrite(folder, _state._partFilesOf(path))) {
+      return const NoWriteAccessToEdit();
+    }
     try {
       await _access.deleteFile(file.uri, expected: base.hash);
     } on PlatformException catch (e) {
@@ -1630,8 +2001,26 @@ class _FolderNoteStore implements NoteStore {
     return Saved(path);
   }
 
+  /// Whether the note's folder, [part]'s or else the first [folder], may
+  /// be written; if not, "Choose it again" picks that folder.
+  bool _canWrite(ChosenFolder folder, PartFiles? part) {
+    final owner = part?.folder ?? folder;
+    if (owner.canWrite) return true;
+    _state._refusedFolder = part?.folder.uri;
+    return false;
+  }
+
+  /// The folder's URI and the note's path in it. For the first folder the
+  /// path is the app path, as always; for a further one (#334) the path
+  /// in that folder, so the key does not depend on the prefix, which can
+  /// pass to another folder of the same name when one is removed.
   @override
-  String historyKey(String path) => '${_state._folder?.uri ?? ''}\n$path';
+  String historyKey(String path) {
+    final part = _state._partFilesOf(path);
+    return part == null
+        ? '${_state._folder?.uri ?? ''}\n$path'
+        : '${part.folder.uri}\n${part.inFolder(path)}';
+  }
 }
 
 /// The choice for several text files (#220).

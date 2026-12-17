@@ -11,6 +11,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:org_flutter/org_flutter.dart';
 import 'package:path_provider/path_provider.dart';
@@ -18,6 +19,7 @@ import 'package:path_provider/path_provider.dart';
 import '../ai/ai_settings.dart';
 import '../graph/graph_index.dart' show cleanRoot;
 import '../graph/graph_layout.dart';
+import '../graph/notes_parts.dart' show rootsOverlap;
 import '../graph/roam_graph.dart';
 import '../main.dart' show appVersion;
 import '../node_view/scripts.dart' show ScriptMode;
@@ -101,6 +103,7 @@ class ViewSettings {
     this.imageFolder = defaultImageFolder,
     this.emacsClient = '',
     this.emacsRoamDirectory = '',
+    this.emacsRoamDirectories = const {},
     this.followEmacs = true,
     this.checkForUpdates = true,
     this.includePreReleases = false,
@@ -171,6 +174,18 @@ class ViewSettings {
   /// see [databaseRoot] for what is used then.
   final String emacsRoamDirectory;
 
+  /// The same setting for each further notes folder (#334), by the
+  /// folder's URI. The first folder's is [emacsRoamDirectory], so a
+  /// setting saved before several folders keeps working. A folder without
+  /// an entry is not set.
+  final Map<String, String> emacsRoamDirectories;
+
+  /// The Emacs-side folder of the notes folder with the URI [uri]: the
+  /// first folder ([first]) uses [emacsRoamDirectory], the others their
+  /// entry in [emacsRoamDirectories]. Empty when not set.
+  String emacsRootOf(String uri, {required bool first}) =>
+      first ? emacsRoamDirectory : emacsRoamDirectories[uri] ?? '';
+
   /// Whether the graph follows the node at point in Emacs on the desktop
   /// (#117); on by default. Emacs sends nothing unless
   /// `roam-graph-follow-mode` is on there.
@@ -221,6 +236,7 @@ class ViewSettings {
     String? imageFolder,
     String? emacsClient,
     String? emacsRoamDirectory,
+    Map<String, String>? emacsRoamDirectories,
     bool? followEmacs,
     bool? checkForUpdates,
     bool? includePreReleases,
@@ -241,6 +257,8 @@ class ViewSettings {
         imageFolder: imageFolder ?? this.imageFolder,
         emacsClient: emacsClient ?? this.emacsClient,
         emacsRoamDirectory: emacsRoamDirectory ?? this.emacsRoamDirectory,
+        emacsRoamDirectories:
+            emacsRoamDirectories ?? this.emacsRoamDirectories,
         followEmacs: followEmacs ?? this.followEmacs,
         checkForUpdates: checkForUpdates ?? this.checkForUpdates,
         includePreReleases: includePreReleases ?? this.includePreReleases,
@@ -262,6 +280,8 @@ class ViewSettings {
         'imageFolder': imageFolder,
         'emacsClient': emacsClient,
         'emacsRoamDirectory': emacsRoamDirectory,
+        if (emacsRoamDirectories.isNotEmpty)
+          'emacsRoamDirectories': emacsRoamDirectories,
         'followEmacs': followEmacs,
         'checkForUpdates': checkForUpdates,
         'includePreReleases': includePreReleases,
@@ -322,6 +342,14 @@ class ViewSettings {
         final String folder => cleanRoot(folder) ?? '',
         _ => defaults.emacsRoamDirectory,
       },
+      emacsRoamDirectories: switch (json['emacsRoamDirectories']) {
+        final Map<Object?, Object?> folders => {
+            for (final MapEntry(:key, :value) in folders.entries)
+              if (key is String && value is String && cleanRoot(value) != null)
+                key: cleanRoot(value)!,
+          },
+        _ => defaults.emacsRoamDirectories,
+      },
       followEmacs: switch (json['followEmacs']) {
         final bool follow => follow,
         _ => defaults.followEmacs,
@@ -364,6 +392,7 @@ class ViewSettings {
       other.imageFolder == imageFolder &&
       other.emacsClient == emacsClient &&
       other.emacsRoamDirectory == emacsRoamDirectory &&
+      mapEquals(other.emacsRoamDirectories, emacsRoamDirectories) &&
       other.followEmacs == followEmacs &&
       other.checkForUpdates == checkForUpdates &&
       other.includePreReleases == includePreReleases &&
@@ -372,7 +401,10 @@ class ViewSettings {
   @override
   int get hashCode => Object.hash(sectionsOnOpen, graphShare, graphCollapsed,
       startLayout, lastLayout, theme, scripts, joinLines, _swipeHeadings,
-      imageFolder, emacsClient, emacsRoamDirectory, followEmacs,
+      imageFolder, emacsClient, emacsRoamDirectory,
+      Object.hashAllUnordered(
+          [for (final e in emacsRoamDirectories.entries) (e.key, e.value)]),
+      followEmacs,
       checkForUpdates, includePreReleases, keys);
 }
 
@@ -764,6 +796,81 @@ Future<void> _saveSettings(
   }
 }
 
+/// Asks for "Notes folder on the computer with Emacs" (#303) of the further
+/// notes folder with the URI [folderUri] (#334), and saves it in
+/// [ViewSettings.emacsRoamDirectories]; empty removes the entry. As for
+/// the first folder, another value rebuilds the index. A folder that is
+/// the same as another notes folder's, inside it or containing it, is not
+/// saved: a note's folder is told by the folder its path starts with.
+Future<void> chooseRoamDirectoryOfFolder(
+    BuildContext context, String folderUri) async {
+  final settings = ViewSettingsScope.read(context);
+  final chosen = await showDialog<String>(
+    context: context,
+    builder: (context) => _RoamDirectoryDialog(
+        initial: settings.emacsRoamDirectories[folderUri] ?? ''),
+  );
+  if (chosen == null || !context.mounted) return;
+  final other = overlappingRoot(settings, chosen, folderUri: folderUri);
+  if (other != null) {
+    showErrorSnackBar(ScaffoldMessenger.of(context),
+        overlapMessage(chosen, other));
+    return;
+  }
+  await _saveSettings(context, (s) {
+    final all = {...s.emacsRoamDirectories};
+    if (chosen.isEmpty) {
+      all.remove(folderUri);
+    } else {
+      all[folderUri] = chosen;
+    }
+    return s.copyWith(emacsRoamDirectories: all);
+  });
+}
+
+/// Forgets "Notes folder on the computer with Emacs" of the further notes
+/// folder [folderUri], when it is taken out of the graph (#334).
+Future<void> forgetRoamDirectoryOfFolder(
+    BuildContext context, String folderUri) async {
+  if (!ViewSettingsScope.read(context)
+      .emacsRoamDirectories
+      .containsKey(folderUri)) {
+    return;
+  }
+  await _saveSettings(
+      context,
+      (s) => s.copyWith(emacsRoamDirectories: {
+            for (final MapEntry(:key, :value)
+                in s.emacsRoamDirectories.entries)
+              if (key != folderUri) key: value,
+          }));
+}
+
+/// The "Notes folder on the computer with Emacs" set for another notes
+/// folder than [folderUri] (null: the first folder) that [chosen] is,
+/// is inside of or contains (#334); null if none or [chosen] is empty.
+String? overlappingRoot(ViewSettings settings, String chosen,
+    {String? folderUri}) {
+  final root = cleanRoot(chosen);
+  if (root == null) return null;
+  final others = [
+    if (folderUri != null) settings.emacsRoamDirectory,
+    for (final MapEntry(:key, :value) in settings.emacsRoamDirectories.entries)
+      if (key != folderUri) value,
+  ];
+  for (final other in others) {
+    final clean = cleanRoot(other);
+    if (clean != null && rootsOverlap(root, clean)) return clean;
+  }
+  return null;
+}
+
+/// Why [chosen] is not saved: it overlaps [other].
+String overlapMessage(String chosen, String other) =>
+    'Not saved: ${cleanRoot(chosen)} is the same as $other, inside it or '
+    'contains it, and $other is the folder with Emacs of another notes '
+    'folder. Each notes folder needs a folder of its own.';
+
 /// The settings page (#189): a short list with the categories AI and
 /// View, and the two settings for note files (#116, #112).
 class SettingsScreen extends StatelessWidget {
@@ -858,10 +965,16 @@ class SettingsScreen extends StatelessWidget {
       builder: (context) =>
           _RoamDirectoryDialog(initial: settings.emacsRoamDirectory),
     );
-    if (chosen != null && context.mounted) {
-      await _saveSettings(
-          context, (s) => s.copyWith(emacsRoamDirectory: chosen));
+    if (chosen == null || !context.mounted) return;
+    // Not one of a further notes folder (#334).
+    final other = overlappingRoot(settings, chosen);
+    if (other != null) {
+      showErrorSnackBar(ScaffoldMessenger.of(context),
+          overlapMessage(chosen, other));
+      return;
     }
+    await _saveSettings(
+        context, (s) => s.copyWith(emacsRoamDirectory: chosen));
   }
 
   /// Asks for the image folder; saves it when it is a folder in `roam/`.
