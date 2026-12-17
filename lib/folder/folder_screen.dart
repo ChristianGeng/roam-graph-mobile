@@ -1465,11 +1465,15 @@ class _FolderScreenState extends State<FolderScreen>
         chosen = await access.regrantFolder(uri);
       } on PlatformException catch (e) {
         if (e.code != 'other_folder') rethrow;
+        // Still refused: the next "Choose it again" asks for it again.
+        _refusedFolder = uri;
         _show(generation, previous.$1, previous.$2, previous.$3);
         if (mounted) _tell(e.message ?? e.code);
         return;
       }
       if (chosen == null) {
+        // Cancelled: the same.
+        _refusedFolder = uri;
         _show(generation, previous.$1, previous.$2, previous.$3);
         return;
       }

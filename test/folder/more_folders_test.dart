@@ -729,6 +729,51 @@ void main() {
   group('review round 3 of #335', () {
     tearDown(() => UnsavedText.mark(_editor, false));
 
+    for (final cancel in [false, true]) {
+      testWidgets(
+        'after a ${cancel ? 'cancelled' : 'refused'} pick, "choose it again" '
+        'still asks for the refused further folder',
+        (tester) async {
+          const readOnly = ChosenFolder(
+            uri: 'content://tree/private',
+            name: 'org-private',
+            hasAccess: true,
+          );
+          final access = FakeTwoFolders(
+            saved: writableOrg,
+            files: someFiles(),
+            texts: {...someTexts, ...privateTexts},
+            more: [readOnly],
+            privateFiles: privateNotes(),
+            // Refused: another folder is picked (the platform throws
+            // other_folder). Cancelled: nothing is picked.
+            picked2: cancel ? null : writableOrg,
+          );
+          await start(tester, access);
+          final store = lastWriter!.editor!.store;
+          final base = await store.read('@org-private/p.org');
+          expect(
+            await store.replace('@org-private/p.org', base!, 'x'),
+            isA<NoWriteAccessToEdit>(),
+          );
+          await lastWriter!.allowWriting();
+          await tester.pumpAndSettle();
+          expect(access.regrantCalls, 1);
+
+          // The second try: the refused folder again, not the first folder.
+          access.picked2 = privateFolder;
+          await lastWriter!.allowWriting();
+          await tester.pumpAndSettle();
+          expect(access.regrantCalls, 2);
+          expect(access.pickCalls, 0);
+          expect(
+            await store.replace('@org-private/p.org', base, '${base.text}x\n'),
+            isA<Saved>(),
+          );
+        },
+      );
+    }
+
     testWidgets('choosing another of the graph\'s folders again does not '
         'count for the refused one', (tester) async {
       const readOnly = ChosenFolder(
