@@ -36,8 +36,11 @@ abstract interface class FolderAccess {
   /// Opens Android's folder picker. Null if the user cancelled.
   Future<ChosenFolder?> pickFolder();
 
-  /// Every file and directory below [folder], except [skippedDirectories]
-  /// and what they contain.
+  /// The files and directories of [folder] that the graph reads (#338): the
+  /// folder's own files and everything below `roam/` if it has one (or is
+  /// one), else everything below it. Hidden directories (see
+  /// [isHiddenDirectory]) and what they contain are never listed, nor are
+  /// the other directories of a folder that has a `roam/`.
   Future<List<FolderFile>> listFiles(ChosenFolder folder);
 
   /// The bytes of each of [files], in the same order. Null for a file that
@@ -149,7 +152,12 @@ class PlatformFolderAccess implements FolderAccess, MoreFolders {
   Future<List<FolderFile>> listFiles(ChosenFolder folder) async {
     final entries = await _channel.invokeListMethod<Map<Object?, Object?>>(
       'listFiles',
-      {'uri': folder.uri, 'skipDirs': skippedDirectories.toList()},
+      {
+        'uri': folder.uri,
+        'skipDirs': skippedDirectories.toList(),
+        'skipHidden': true,
+        'roamName': roamDirectory,
+      },
     );
     return [
       for (final e in entries ?? const <Map<Object?, Object?>>[])

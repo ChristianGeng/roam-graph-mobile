@@ -5690,6 +5690,28 @@ Numbered 164: #314 took 163.
   `test/settings/more_folders_settings_test.dart`,
   `test/folder/desktop_folder_access_test.dart`.
 
+## 169. The folder access walks only `roam/` and no hidden directory (#338)
+
+- **What:** `listFiles` (the scan and the change check, on the desktop and on
+  Android) skips every directory whose name starts with a dot (`.git`,
+  `.claude`, `.stfolder`, `.stversions`, …), at any depth. A folder that has
+  a `roam/` (and is not called `roam`) lists its own files but enters only
+  `roam/`; its other directories are not listed. A folder without `roam/`
+  (a further folder, decision 168) is walked whole, as before, minus hidden
+  directories. Hidden *files* are still listed; `isRoamFile` filters them.
+- **Why:** on a measured desktop setup the 30 s check walked about ten times
+  as many files as `roam/` holds (agent worktrees in `.claude/`, `.git/`),
+  with a `stat` each, keeping a core 15 to 20 % busy for 17 s of 30 s and
+  building a new list each time.
+- **Consequence:** a change outside `roam/` is not a change. Images that a
+  note links outside `roam/`, and conflict copies outside it, are not found
+  any more; the graph never read other notes there. Android's
+  `FolderAccess.kt` does the same with `skipHidden` and `roamName`.
+- **Left:** reacting with `Directory.watch` and the cache limits are steps 2
+  and 3 of #338, not done here.
+- **Tests:** `test/folder/desktop_folder_access_test.dart` ("what is walked").
+  The Android code has no unit test; the rule is the same.
+
 ## Recommended, not decided
 
 No recommendation is waiting for a decision. The comparison below is kept

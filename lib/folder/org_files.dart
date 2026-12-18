@@ -35,6 +35,12 @@ class FolderFile {
 /// marker and version folders.
 const skippedDirectories = {'.stfolder', '.stversions'};
 
+/// Whether a directory called [name] is hidden (`.git`, `.claude`, ...). The
+/// folder access does not enter it, on any platform (#338): it holds no
+/// notes, and a tool's folder can hold a full copy of them or thousands of
+/// files that the change check would list every 30 seconds.
+bool isHiddenDirectory(String name) => name.startsWith('.');
+
 /// The folder that org-roam indexes (`org-roam-directory`).
 const roamDirectory = 'roam';
 

@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:roam_graph_mobile/folder/desktop_folder_access.dart';
+import 'package:roam_graph_mobile/folder/org_files.dart';
 
 Uint8List bytes(String text) => Uint8List.fromList(utf8.encode(text));
 String hash(String text) => sha256.convert(utf8.encode(text)).toString();
@@ -174,6 +175,89 @@ void main() {
     expect(a.size, 1);
     expect(a.modified, greaterThan(0));
     expect(await access.readFiles([a]), [bytes('A')]);
+  });
+
+  group('what is walked (#338)', () {
+    void write(String relative, [String text = 'x']) {
+      final file = File('${dir.path}$sep${relative.replaceAll('/', sep)}');
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(text);
+    }
+
+    Future<Set<String>> paths(String folderPath) async {
+      final folder = (await DesktopFolderAccess(
+        statePath: '${dir.path}${sep}state.json',
+        pick: () async => folderPath,
+      ).pickFolder())!;
+      return {for (final f in await access.listFiles(folder)) f.path};
+    }
+
+    test('a large hidden directory is listed without being entered', () async {
+      for (var i = 0; i < 200; i++) {
+        write('.git/objects/o$i.org');
+        write('roam/.claude/worktree/n$i.org');
+      }
+      final listed = await paths(dir.path);
+      expect(listed.where((p) => p.contains('.git')), isEmpty);
+      expect(listed.where((p) => p.contains('.claude')), isEmpty);
+      expect(listed, containsAll(['roam/a.org', 'roam/sub/b.org']));
+      expect(listed.length, 5);
+    });
+
+    test('a hidden directory is skipped also without roam/', () async {
+      final plain = Directory.systemTemp.createTempSync('roam-plain');
+      addTearDown(() => plain.deleteSync(recursive: true));
+      File('${plain.path}${sep}a.org').writeAsStringSync('A');
+      Directory('${plain.path}${sep}notes').createSync();
+      File('${plain.path}${sep}notes${sep}b.org').writeAsStringSync('B');
+      Directory('${plain.path}$sep.hidden').createSync();
+      File('${plain.path}$sep.hidden${sep}c.org').writeAsStringSync('C');
+      expect(await paths(plain.path), {'a.org', 'notes', 'notes/b.org'});
+    });
+
+    test('with roam/ only roam/ is entered; the folder\'s files are listed',
+        () async {
+      write('journal/2000-01-01.org');
+      write('other/deep/d.org');
+      final listed = await paths(dir.path);
+      expect(listed.where((p) => p.startsWith('journal')), isEmpty);
+      expect(listed.where((p) => p.startsWith('other')), isEmpty);
+      expect(listed, containsAll(['state.json', 'roam/a.org']));
+    });
+
+    test('a folder that is roam/ itself is walked whole', () async {
+      expect(await paths('${dir.path}${sep}roam'),
+          {'a.org', 'sub', 'sub/b.org'});
+    });
+
+    test('a change outside roam/ does not change the listing', () async {
+      final before = {
+        for (final f in await access.listFiles((await access.pickFolder())!))
+          f.path: f.modified,
+      };
+      write('journal/new.org');
+      write('.git/HEAD');
+      write('other/e.org');
+      final after = {
+        for (final f in await access.listFiles((await access.pickFolder())!))
+          f.path: f.modified,
+      };
+      expect(after, before);
+      // A change in roam/ is seen.
+      write('roam/new.org');
+      final changed = {
+        for (final f in await access.listFiles((await access.pickFolder())!))
+          f.path: f.modified,
+      };
+      expect(changed.keys, contains('roam/new.org'));
+    });
+
+    test('isHiddenDirectory', () {
+      expect(isHiddenDirectory('.git'), isTrue);
+      expect(isHiddenDirectory('.stversions'), isTrue);
+      expect(isHiddenDirectory('roam'), isFalse);
+      expect(isHiddenDirectory('a.b'), isFalse);
+    });
   });
 
   test('a new file never replaces one; folders are made', () async {

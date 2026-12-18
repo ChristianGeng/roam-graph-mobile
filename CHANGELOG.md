@@ -8,6 +8,11 @@ text on GitHub repeats the entries it contains, with its version. For the
 entries before the changelog existed, the version is given at the end of
 each entry.
 
+## 2026-12-18: The scan and the change check no longer walk hidden folders or folders outside roam/ ([#339](https://github.com/ChristianGeng/roam-graph-mobile/pull/339))
+
+- Changed: the scan and the 30-second change check list only what the graph reads: `roam/` when the notes folder has one, else the whole folder (a further folder without `roam/`). Hidden folders (`.git`, `.claude`, …) are never entered. A change outside `roam/` is no longer noticed, and images or conflict copies outside `roam/` are no longer found.
+- Fixed: on the desktop the app no longer keeps a CPU core partly busy between checks when the notes folder holds large tool folders. Step 1 of #338.
+
 ## 2026-12-17: Several notes folders in one graph ([#335](https://github.com/ChristianGeng/roam-graph-mobile/pull/335))
 
 - Added: "Add notes folder" in "Folder and index" reads another folder (for example the private notes) into the same graph. Links across folders work, each note records its folder, and an ID found in two folders is reported. "Notes folder on the computer with Emacs" can be set for each further folder there.

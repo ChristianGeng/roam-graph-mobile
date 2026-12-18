@@ -247,12 +247,18 @@ class DesktopFolderAccess implements FolderAccess, MoreFolders {
     // Symbolic links are followed, as org-roam's file list does (`find
     // -L`); a folder already seen is not entered again, so a loop ends.
     final seen = <String>{await root.resolveSymbolicLinks()};
+    // Only what the graph reads is entered (#338): `roam/` when the folder
+    // has one (the folder's own files are listed, its other directories
+    // are not entered), else the whole folder. Hidden directories never.
+    final onlyRoam = _name(folder.uri) != roamDirectory &&
+        await Directory(_join(folder.uri, roamDirectory)).exists();
     Future<void> walk(Directory dir, String prefix) async {
       await for (final entity in dir.list(followLinks: true)) {
         final name = _name(entity.path);
         final path = prefix.isEmpty ? name : '$prefix/$name';
         if (entity is Directory) {
-          if (skippedDirectories.contains(name)) continue;
+          if (isHiddenDirectory(name)) continue;
+          if (onlyRoam && prefix.isEmpty && name != roamDirectory) continue;
           String real;
           try {
             real = await entity.resolveSymbolicLinks();
