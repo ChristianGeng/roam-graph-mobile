@@ -11,12 +11,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:org_flutter/org_flutter.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../ai/ai_settings.dart';
+import '../capture/note_places.dart';
 import '../graph/graph_index.dart' show cleanRoot;
 import '../graph/graph_layout.dart';
 import '../graph/notes_parts.dart' show rootsOverlap;
@@ -104,6 +105,7 @@ class ViewSettings {
     this.emacsClient = '',
     this.emacsRoamDirectory = '',
     this.emacsRoamDirectories = const {},
+    this.notePlaces = const [],
     this.followEmacs = true,
     this.checkForUpdates = true,
     this.includePreReleases = false,
@@ -186,6 +188,11 @@ class ViewSettings {
   String emacsRootOf(String uri, {required bool first}) =>
       first ? emacsRoamDirectory : emacsRoamDirectories[uri] ?? '';
 
+  /// "Places for new notes" (#330): the folders a new note can go to,
+  /// each with its tags; the first is the default. Empty (the default):
+  /// new notes go to `roam/` without tags of their own, as before.
+  final List<NotePlace> notePlaces;
+
   /// Whether the graph follows the node at point in Emacs on the desktop
   /// (#117); on by default. Emacs sends nothing unless
   /// `roam-graph-follow-mode` is on there.
@@ -237,6 +244,7 @@ class ViewSettings {
     String? emacsClient,
     String? emacsRoamDirectory,
     Map<String, String>? emacsRoamDirectories,
+    List<NotePlace>? notePlaces,
     bool? followEmacs,
     bool? checkForUpdates,
     bool? includePreReleases,
@@ -259,6 +267,7 @@ class ViewSettings {
         emacsRoamDirectory: emacsRoamDirectory ?? this.emacsRoamDirectory,
         emacsRoamDirectories:
             emacsRoamDirectories ?? this.emacsRoamDirectories,
+        notePlaces: notePlaces ?? this.notePlaces,
         followEmacs: followEmacs ?? this.followEmacs,
         checkForUpdates: checkForUpdates ?? this.checkForUpdates,
         includePreReleases: includePreReleases ?? this.includePreReleases,
@@ -282,6 +291,8 @@ class ViewSettings {
         'emacsRoamDirectory': emacsRoamDirectory,
         if (emacsRoamDirectories.isNotEmpty)
           'emacsRoamDirectories': emacsRoamDirectories,
+        if (notePlaces.isNotEmpty)
+          'notePlaces': [for (final place in notePlaces) place.toJson()],
         'followEmacs': followEmacs,
         'checkForUpdates': checkForUpdates,
         'includePreReleases': includePreReleases,
@@ -350,6 +361,12 @@ class ViewSettings {
           },
         _ => defaults.emacsRoamDirectories,
       },
+      notePlaces: switch (json['notePlaces']) {
+        final List<Object?> places => _distinctPlaces([
+            for (final place in places) ?NotePlace.fromJson(place),
+          ]),
+        _ => defaults.notePlaces,
+      },
       followEmacs: switch (json['followEmacs']) {
         final bool follow => follow,
         _ => defaults.followEmacs,
@@ -393,6 +410,7 @@ class ViewSettings {
       other.emacsClient == emacsClient &&
       other.emacsRoamDirectory == emacsRoamDirectory &&
       mapEquals(other.emacsRoamDirectories, emacsRoamDirectories) &&
+      listEquals(other.notePlaces, notePlaces) &&
       other.followEmacs == followEmacs &&
       other.checkForUpdates == checkForUpdates &&
       other.includePreReleases == includePreReleases &&
@@ -404,8 +422,18 @@ class ViewSettings {
       imageFolder, emacsClient, emacsRoamDirectory,
       Object.hashAllUnordered(
           [for (final e in emacsRoamDirectories.entries) (e.key, e.value)]),
+      Object.hashAll(notePlaces),
       followEmacs,
       checkForUpdates, includePreReleases, keys);
+}
+
+/// [places] with each path once: the first of a path stays.
+List<NotePlace> _distinctPlaces(List<NotePlace> places) {
+  final seen = <String>{};
+  return [
+    for (final place in places)
+      if (seen.add(place.path)) place,
+  ];
 }
 
 /// [folder] as a folder inside `roam/`: slashes at the ends and doubled

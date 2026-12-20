@@ -11,6 +11,7 @@ import 'dart:ui' show Color;
 
 import '../capture/capture_screen.dart';
 import '../capture/new_node.dart';
+import '../capture/note_places.dart';
 import '../edit/agent_changes.dart';
 import '../edit/append.dart';
 import '../edit/delete_node.dart';
@@ -56,6 +57,26 @@ const createNodeTool = AiTool(
     'required': ['title'],
   },
 );
+
+/// [createNodeTool] with a `place` parameter (#330) when there are two or
+/// more places for new notes; else [createNodeTool] itself.
+AiTool createNodeToolFor(List<NotePlace> places) {
+  if (places.length < 2) return createNodeTool;
+  final parameters = createNodeTool.parameters;
+  return AiTool(createNodeTool.name, createNodeTool.description, {
+    ...parameters,
+    'properties': {
+      ...parameters['properties']! as Map<String, Object?>,
+      'place': {
+        'type': 'string',
+        'enum': [for (final place in places) place.path],
+        'description':
+            'The folder the note goes to, only when my request names '
+            'one; otherwise the first, the default. "" is roam/ itself.',
+      },
+    },
+  });
+}
 
 const appendToNodeTool = AiTool(
   'append_to_node',
@@ -706,7 +727,8 @@ class AgentWriter {
   /// The tools this writer offers: [agentTools], and `create_image` where
   /// there is an image model, and `create_chart` where charts can be saved.
   List<AiTool> get tools => [
-    ...agentTools,
+    for (final tool in agentTools)
+      tool == createNodeTool ? createNodeToolFor(writer.places()) : tool,
     if (images case final maker?) createImageTool(maker),
     if (chartFolder != null && writer.createFile != null) createChartTool,
   ];
@@ -901,16 +923,25 @@ class AgentWriter {
     if (last != null && !time.isAfter(last.add(const Duration(seconds: 1)))) {
       time = last.add(const Duration(seconds: 1));
     }
+    // Read directly: "" is roam/ itself, only a missing place means the
+    // default (#342 review).
+    final askedPlace = args['place'];
+    if (askedPlace != null && askedPlace is! String) {
+      throw const ToolError('place must be a string.');
+    }
+    final place = _place(askedPlace as String?);
     final id = newOrgId(_random);
     final content = nodeFileText(
       id: id,
       title: title,
-      tags: tags,
+      tags: mergeTags(tags, place?.tags ?? const []),
       body: text,
       language: code,
     );
     for (var attempt = 0; attempt < 5; attempt++) {
-      final name = nodeFileName(time, title);
+      final name = place == null
+          ? nodeFileName(time, title)
+          : place.fileOf(nodeFileName(time, title));
       final result = await writer.create(name, content);
       switch (result) {
         case Created(:final path) || WrittenNotIndexed(:final path):
@@ -929,6 +960,22 @@ class AgentWriter {
       }
     }
     throw const ToolError('no free file name; try again in a moment.');
+  }
+
+  /// The place for a new note (#330): the one named [asked] (its path, or
+  /// its label with the slash; "" is roam/), else the default; null
+  /// without places.
+  NotePlace? _place(String? asked) {
+    final places = writer.places();
+    if (asked == null || places.isEmpty) return places.firstOrNull;
+    final wanted = asked == 'roam/' ? '' : cleanPlacePath(asked);
+    for (final place in places) {
+      if (place.path == wanted) return place;
+    }
+    throw ToolError(
+      'there is no place $asked; the places are '
+      '${places.map((p) => '"${p.path}"').join(', ')}.',
+    );
   }
 
   Future<String> _append(NoteEditor editor, Map<String, Object?> args) async {

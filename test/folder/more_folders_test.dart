@@ -3,7 +3,10 @@ import 'dart:io' show FileSystemException;
 import 'dart:isolate';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show ValueKey;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:roam_graph_mobile/capture/capture_screen.dart';
+import 'package:roam_graph_mobile/capture/note_places.dart';
 import 'package:roam_graph_mobile/edit/note_editor.dart';
 import 'package:roam_graph_mobile/edit/unsaved_text.dart';
 import 'package:roam_graph_mobile/folder/folder_access.dart';
@@ -154,6 +157,51 @@ class FakeTwoFolders extends FakeFolderAccess implements MoreFolders {
             ? FolderFile(path: f.path, uri: f.uri, modified: f.modified + 1)
             : f,
     ];
+    return uri;
+  }
+
+  /// The files created in the second folder, as directory URI and name.
+  final createdPrivate = <(String, String)>[];
+
+  /// The path in the second folder of its directory [dir], empty for the
+  /// folder itself; null for a directory of another folder.
+  String? _privateDir(String dir) => dir == privateFolder.uri
+      ? ''
+      : privateFiles
+            .where((f) => f.isDirectory && f.uri == dir)
+            .firstOrNull
+            ?.path;
+
+  @override
+  Future<String> createDirectory(String dir, String name) async {
+    final parent = _privateDir(dir);
+    if (parent == null) return super.createDirectory(dir, name);
+    final path = parent.isEmpty ? name : '$parent/$name';
+    final existing = privateFiles.where((f) => f.path == path).firstOrNull;
+    if (existing != null) return existing.uri;
+    final uri = 'content://pdir/$path';
+    privateFiles = [
+      ...privateFiles,
+      FolderFile(path: path, uri: uri, isDirectory: true),
+    ];
+    return uri;
+  }
+
+  @override
+  Future<String> createFile(String dir, String name, Uint8List bytes) async {
+    final parent = _privateDir(dir);
+    if (parent == null) return super.createFile(dir, name, bytes);
+    final path = parent.isEmpty ? name : '$parent/$name';
+    if (privateFiles.any((f) => f.path == path)) {
+      throw PlatformException(code: 'exists', message: '$name exists');
+    }
+    createdPrivate.add((dir, name));
+    final uri = 'content://pnew/$path';
+    privateFiles = [
+      ...privateFiles,
+      FolderFile(path: path, uri: uri, modified: 1),
+    ];
+    texts = {...texts, '@org-private/$path': utf8.decode(bytes)};
     return uri;
   }
 
@@ -726,6 +774,88 @@ void main() {
     });
   });
 
+  testWidgets('removing a further folder drops its places for new notes '
+      '(#342 review)', (tester) async {
+    final settings = MemoryViewSettingsStore(
+      const ViewSettings(
+        notePlaces: [
+          NotePlace(''),
+          NotePlace('@org-private/general'),
+          NotePlace('work', ['internal']),
+        ],
+      ),
+    );
+    final access = FakeTwoFolders(
+      saved: org,
+      files: someFiles(),
+      texts: {...someTexts, ...privateTexts},
+      more: [privateFolder],
+      privateFiles: privateNotes(),
+    );
+    await start(tester, access, viewSettings: settings);
+    await openFolderSheet(tester);
+    final remove = find.descendant(
+      of: find.byKey(const ValueKey('more-folder-content://tree/private')),
+      matching: find.text('Remove'),
+    );
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(access.more, isEmpty);
+    expect(settings.settings.notePlaces, const [
+      NotePlace(''),
+      NotePlace('work', ['internal']),
+    ]);
+  });
+
+  testWidgets('removing a further folder that is not read drops its places '
+      'too (#342 review round 2)', (tester) async {
+    final settings = MemoryViewSettingsStore(
+      const ViewSettings(
+        notePlaces: [NotePlace(''), NotePlace('@gone/general')],
+      ),
+    );
+    final access = FakeTwoFolders(
+      saved: org,
+      files: someFiles(),
+      texts: someTexts,
+      more: [
+        const ChosenFolder(
+          uri: 'content://tree/gone',
+          name: 'gone',
+          hasAccess: false,
+        ),
+      ],
+    );
+    await start(tester, access, viewSettings: settings);
+    await openFolderSheet(tester);
+    final remove = find.descendant(
+      of: find.byKey(const ValueKey('unread-folder-content://tree/gone')),
+      matching: find.text('Remove'),
+    );
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(settings.settings.notePlaces, const [NotePlace('')]);
+  });
+
+  testWidgets('a note file named @… in roam/ itself is still written '
+      '(#342 review round 2)', (tester) async {
+    final access = FakeTwoFolders(
+      saved: writableOrg,
+      files: someFiles(),
+      texts: someTexts,
+    );
+    await start(tester, access);
+    final result = await lastWriter!.create(
+      '@draft.org',
+      ':PROPERTIES:\n:ID: d\n:END:\n#+title: D\n',
+    );
+    await tester.pumpAndSettle();
+    expect(result, isA<Created>());
+    expect(access.created.single.$2, '@draft.org');
+  });
+
   group('review round 3 of #335', () {
     tearDown(() => UnsavedText.mark(_editor, false));
 
@@ -1124,6 +1254,237 @@ void main() {
       '/emacs/private',
     );
     expect(settings.emacsRootOf('content://tree/other', first: false), '');
+  });
+
+  group('new notes in a place (#330)', () {
+    String note(String id) => ':PROPERTIES:\n:ID: $id\n:END:\n#+title: $id\n';
+
+    testWidgets('a new note goes into a further folder\'s subfolder, made '
+        'on the way, and is indexed there', (tester) async {
+      final access = FakeTwoFolders(
+        saved: writableOrg,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: [privateFolder],
+        privateFiles: privateNotes(),
+      );
+      await start(tester, access);
+      final result = await lastWriter!.create(
+        '@org-private/general/n.org',
+        note('n'),
+      );
+      await tester.pumpAndSettle();
+      expect(result, isA<Created>());
+      expect((result as Created).path, '@org-private/general/n.org');
+      // Into the second folder, not the first.
+      expect(access.created, isEmpty);
+      expect(access.createdPrivate.single, ('content://pdir/general', 'n.org'));
+      expect(lastGraph!.value.nodes['n']?.file, '@org-private/general/n.org');
+    });
+
+    testWidgets('a new note goes into a subfolder of the first folder\'s '
+        'roam/', (tester) async {
+      final access = FakeTwoFolders(
+        saved: writableOrg,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: [privateFolder],
+        privateFiles: privateNotes(),
+      );
+      await start(tester, access);
+      final result = await lastWriter!.create('work/w.org', note('w'));
+      await tester.pumpAndSettle();
+      expect(result, isA<Created>());
+      expect(access.created.single, ('content://dir/roam/work', 'w.org'));
+      expect(access.createdPrivate, isEmpty);
+      expect(lastGraph!.value.nodes['w']?.file, 'work/w.org');
+    });
+
+    testWidgets('a read-only further folder refuses a new note; choosing it '
+        'again picks that folder', (tester) async {
+      const readOnly = ChosenFolder(
+        uri: 'content://tree/private',
+        name: 'org-private',
+        hasAccess: true,
+      );
+      final access = FakeTwoFolders(
+        saved: writableOrg,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: [readOnly],
+        privateFiles: privateNotes(),
+        picked2: privateFolder,
+      );
+      await start(tester, access);
+      expect(
+        await lastWriter!.create('@org-private/n.org', note('n')),
+        isA<NoWriteAccess>(),
+      );
+      expect(access.createdPrivate, isEmpty);
+      await lastWriter!.allowWriting();
+      await tester.pumpAndSettle();
+      expect(access.regrantCalls, 1);
+      expect(access.pickCalls, 0);
+      expect(
+        await lastWriter!.create('@org-private/n.org', note('n')),
+        isA<Created>(),
+      );
+    });
+
+    testWidgets('a path that leaves the folder\'s notes is refused', (
+      tester,
+    ) async {
+      final access = FakeTwoFolders(
+        saved: writableOrg,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: [privateFolder],
+        privateFiles: privateNotes(),
+      );
+      await start(tester, access);
+      for (final path in ['@org-private/../x.org', '../x.org']) {
+        expect(
+          await lastWriter!.create(path, note('x')),
+          isA<CreateFailed>(),
+          reason: path,
+        );
+      }
+      expect(access.created, isEmpty);
+      expect(access.createdPrivate, isEmpty);
+    });
+
+    testWidgets('a place in a folder that is not read is refused, not made '
+        'in the first folder (#342 review)', (tester) async {
+      final access = FakeTwoFolders(
+        saved: writableOrg,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: const [],
+        privateFiles: privateNotes(),
+      );
+      await start(tester, access);
+      expect(
+        await lastWriter!.create('@org-private/general/n.org', note('n')),
+        isA<CreateFailed>(),
+      );
+      expect(access.created, isEmpty);
+      expect(
+        access.files.where((f) => f.path.contains('@org-private')),
+        isEmpty,
+      );
+    });
+
+    testWidgets('places are added, tagged, made default and removed in '
+        '"Folder and index"', (tester) async {
+      final access = FakeTwoFolders(
+        saved: writableOrg,
+        files: [
+          ...someFiles(),
+          const FolderFile(
+            path: 'roam/work',
+            uri: 'content://rw',
+            isDirectory: true,
+          ),
+        ],
+        texts: {...someTexts, ...privateTexts},
+        more: [privateFolder],
+        privateFiles: [
+          ...privateNotes(),
+          const FolderFile(
+            path: 'general',
+            uri: 'content://pg',
+            isDirectory: true,
+          ),
+        ],
+      );
+      final store = MemoryViewSettingsStore();
+      await start(tester, access, viewSettings: store);
+      await openFolderSheet(tester);
+      expect(find.text('New notes go to roam/.'), findsOneWidget);
+
+      Future<void> add(String dir) async {
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('note-place-add')),
+        );
+        await tester.tap(find.byKey(const ValueKey('note-place-add')));
+        await tester.pumpAndSettle();
+        // daily/ of the second folder is not offered.
+        expect(
+          find.byKey(const ValueKey('note-place-choice-@org-private/daily')),
+          findsNothing,
+        );
+        await tester.tap(find.byKey(ValueKey('note-place-choice-$dir')));
+        await tester.pumpAndSettle();
+      }
+
+      await add('work');
+      await add('@org-private/general');
+      expect(store.settings.notePlaces, const [
+        NotePlace('work'),
+        NotePlace('@org-private/general'),
+      ]);
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('note-place-tags-work')),
+      );
+      await tester.tap(find.byKey(const ValueKey('note-place-tags-work')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('note-place-tags-field')),
+        ':internal:',
+      );
+      await tester.tap(find.byKey(const ValueKey('note-place-tags-save')));
+      await tester.pumpAndSettle();
+      expect(
+        store.settings.notePlaces.first,
+        const NotePlace('work', ['internal']),
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('note-place-default-@org-private/general')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('note-place-default-@org-private/general')),
+      );
+      await tester.pumpAndSettle();
+      expect(store.settings.notePlaces.first.path, '@org-private/general');
+      expect(lastWriter!.placeFor(null)?.path, '@org-private/general');
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('note-place-remove-work')),
+      );
+      await tester.tap(find.byKey(const ValueKey('note-place-remove-work')));
+      await tester.pumpAndSettle();
+      expect(store.settings.notePlaces, const [
+        NotePlace('@org-private/general'),
+      ]);
+    });
+
+    testWidgets('the writer has the places set on this device', (tester) async {
+      final access = FakeTwoFolders(
+        saved: writableOrg,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: [privateFolder],
+        privateFiles: privateNotes(),
+      );
+      const places = [
+        NotePlace('', ['internal']),
+        NotePlace('@org-private/general'),
+        NotePlace('@org-private/private', ['private']),
+      ];
+      await start(
+        tester,
+        access,
+        viewSettings: MemoryViewSettingsStore(
+          ViewSettings.withDefaults().copyWith(notePlaces: places),
+        ),
+      );
+      expect(lastWriter!.places(), places);
+      expect(lastWriter!.placeFor('@org-private/private/p.org'), places[2]);
+      expect(lastWriter!.placeFor('a.org'), places[0]);
+      expect(lastWriter!.placeFor(null), places[0]);
+    });
   });
 }
 

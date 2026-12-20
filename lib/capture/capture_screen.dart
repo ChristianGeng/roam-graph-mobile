@@ -7,6 +7,7 @@ import '../edit/agent_changes.dart';
 import '../edit/tag_field.dart';
 import '../graph/roam_graph.dart';
 import 'new_node.dart';
+import 'note_places.dart';
 import '../edit/unsaved_text.dart';
 import '../settings/field_keys.dart';
 
@@ -55,16 +56,19 @@ class NoteWriter {
     this.editor,
     this.createFile,
     this.changeLog = const FileAgentLog(),
+    this.places = noNotePlaces,
   });
 
-  /// Writes [bytes] as the new file [path], relative to `roam/`, making
-  /// its folders when they are missing (#112: images). Never replaces a
-  /// file. Null where files cannot be written.
+  /// Writes [bytes] as the new file [path], an app path (relative to
+  /// `roam/`, or `@<folder>/…` in a further folder, #330), making its
+  /// folders when they are missing (#112: images). Never replaces a file.
+  /// Null where files cannot be written.
   final Future<CreateResult> Function(String path, Uint8List bytes)?
       createFile;
 
-  /// Writes [text] as the new file [fileName] in `roam/`, then indexes the
-  /// folder, so the graph has the new node when this returns.
+  /// Writes [text] as the new file [fileName], an app path as for
+  /// [createFile] (a place's folder, #330, is made if missing), then
+  /// indexes the folder, so the graph has the new node when this returns.
   final Future<CreateResult> Function(String fileName, String text) create;
 
   /// Asks Android for write access: opens the folder picker.
@@ -75,7 +79,19 @@ class NoteWriter {
 
   /// AI edits and hand deletions share the recent-change log (#171).
   final AgentLog changeLog;
+
+  /// The places for new notes (#330), as set now; the first is the
+  /// default.
+  final List<NotePlace> Function() places;
+
+  /// The place for a note made from the note at [notePath] (or with
+  /// none, the default place); null when no places are set, and a new
+  /// note goes to `roam/`.
+  NotePlace? placeFor(String? notePath) => notePlaceFor(places(), notePath);
 }
+
+/// No places for new notes: every new note goes to `roam/` (#330).
+List<NotePlace> noNotePlaces() => const [];
 
 /// What shared text can do instead of becoming a new node (#39, #220).
 enum ShareUse {
@@ -215,6 +231,18 @@ class _CaptureScreenState extends State<CaptureScreen> {
   bool _saving = false;
   late bool _link = widget.linkByDefault;
 
+  /// The places for new notes (#330), as set when the screen opened.
+  late final _places = widget.writer.places();
+
+  /// Where the note goes: the place of the note it starts from, when it
+  /// links to it by default, else the default place; null without places
+  /// (`roam/`). A shared text links to the last note only if asked, so it
+  /// goes to the default place.
+  late NotePlace? _place = widget.writer.placeFor(
+      widget.linkByDefault && widget.linkTo != null
+          ? widget.graph?.nodes[widget.linkTo!.id]?.file
+          : null);
+
   /// "Keep the recording with the note" (#221).
   bool _keepRecording = false;
 
@@ -262,7 +290,10 @@ class _CaptureScreenState extends State<CaptureScreen> {
       _needsWriteAccess = false;
     });
     final id = newOrgId();
-    final fileName = nodeFileName(widget.now(), title);
+    final place = _place;
+    final fileName = place == null
+        ? nodeFileName(widget.now(), title)
+        : place.fileOf(nodeFileName(widget.now(), title));
     final recordingFile = await _writeRecording(fileName);
     if (!mounted) return;
     if (_problem != null) {
@@ -272,11 +303,12 @@ class _CaptureScreenState extends State<CaptureScreen> {
     final text = nodeFileText(
       id: id,
       title: title,
-      tags: _tags.tags,
+      tags: mergeTags(_tags.tags, place?.tags ?? const []),
+      // The recording is next to the note, so the link is its name alone.
       body: recordingFile == null
           ? _body.text
           : '${_body.text.trimRight()}\n\n'
-              '[[file:$recordingFile][Recording]]',
+              '[[file:${recordingFile.split('/').last}][Recording]]',
       linkTo: _link ? widget.linkTo : null,
       language: widget.language,
     );
@@ -291,7 +323,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
             'allow access, then save.';
         _needsWriteAccess = true;
       case WrittenNotIndexed(:final path, :final message):
-        _problem = 'Saved as roam/$path, but the folder could not be '
+        _problem = 'Saved as ${path.startsWith('@') ? path : 'roam/$path'}, but the folder could not be '
             'indexed: $message. The node appears after the next scan.';
         _written = true;
         // Written: nothing unsaved is left to protect from the folder check.
@@ -419,9 +451,30 @@ class _CaptureScreenState extends State<CaptureScreen> {
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
-                  'File: roam/${nodeFileName(widget.now(), title)}',
+                  'File: ${_place?.label ?? 'roam/'}'
+                  '${nodeFileName(widget.now(), title)}',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
+              ),
+            if (_places.length > 1)
+              DropdownButtonFormField<NotePlace>(
+                key: const ValueKey('capture-place'),
+                initialValue: _place,
+                decoration: const InputDecoration(labelText: 'Place'),
+                items: [
+                  for (final place in _places)
+                    DropdownMenuItem(
+                      value: place,
+                      child: Text(place.tags.isEmpty
+                          ? place.label
+                          : '${place.label}  :${place.tags.join(':')}:'),
+                    ),
+                ],
+                // Once the recording is written next to the note, the
+                // place stays: else the link would point elsewhere.
+                onChanged: _saving || _written || _recordingFile != null
+                    ? null
+                    : (place) => setState(() => _place = place),
               ),
             const SizedBox(height: 16),
             TagField(

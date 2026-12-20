@@ -13,6 +13,8 @@ import '../help/help.dart';
 import '../capture/audio_info.dart';
 import '../capture/capture_screen.dart';
 import '../capture/new_node.dart' show newOrgId;
+import '../capture/note_places.dart';
+import 'note_places_section.dart';
 import '../capture/opened_file.dart';
 import '../capture/share_inbox.dart';
 import '../capture/text_files.dart';
@@ -216,6 +218,9 @@ class _FolderScreenState extends State<FolderScreen>
 
   /// The parts of the latest scan (#334).
   List<NotesPart> _parts = const [];
+
+  /// The URIs of the folders of [_parts], in the same order.
+  List<String> _partUris = const [];
 
   /// The roots of the folders the index holds, by URI: a folder that
   /// cannot be listed keeps its root, so the index stays (#334). The one
@@ -473,6 +478,7 @@ class _FolderScreenState extends State<FolderScreen>
     create: _createNote,
     createFile: _createRoamFile,
     allowWriting: _allowWriting,
+    places: _notePlaces,
     editor: NoteEditor(
       store: _FolderNoteStore(this),
       history: widget.editHistory,
@@ -1003,66 +1009,84 @@ class _FolderScreenState extends State<FolderScreen>
     }
   }
 
-  /// Writes a new note into roam/ and indexes the folder (#11).
-  Future<CreateResult> _createNote(String fileName, String text) async {
-    final folder = _folder;
-    final dir = _roamDir;
-    if (folder == null || dir == null) {
-      return const CreateFailed('No folder is indexed.');
-    }
-    if (!folder.canWrite) {
-      _refusedFolder = null;
-      return const NoWriteAccess();
-    }
-    try {
-      await widget.folderAccess
-          .createFile(dir, fileName, Uint8List.fromList(utf8.encode(text)));
-    } on PlatformException catch (e) {
-      return e.code == 'exists'
-          ? const FileExists()
-          : CreateFailed(e.message ?? e.code);
-    }
-    await _rescan();
+  /// The places for new notes (#330), as set on this device.
+  List<NotePlace> _notePlaces() =>
+      mounted ? ViewSettingsScope.read(context).notePlaces : const [];
+
+  /// Writes a new note at the app path [path] (#11; in a place's folder,
+  /// #330) and indexes the folder.
+  Future<CreateResult> _createNote(String path, String text) async {
+    final result =
+        await _createAt(path, Uint8List.fromList(utf8.encode(text)));
+    if (result is! Created) return result;
     // The file is written; if indexing failed, it must not be written
     // again, but it cannot be opened yet either.
-    if (!(_result.graph?.files.contains(fileName) ?? false)) {
-      return WrittenNotIndexed(
-          fileName, _status == _Status.failed ? _error : 'it was not found');
+    if (!(_result.graph?.files.contains(result.path) ?? false)) {
+      return WrittenNotIndexed(result.path,
+          _status == _Status.failed ? _error : 'it was not found');
     }
-    return Created(fileName);
+    return result;
   }
 
-  /// Writes [bytes] as the new file [path], relative to roam/, making its
-  /// folders first (#112), then indexes the folder, so the node view finds
-  /// the file. Never replaces a file.
-  Future<CreateResult> _createRoamFile(String path, Uint8List bytes) async {
+  /// Writes [bytes] as the new file [path], an app path (#112), making its
+  /// folders first, then indexes the folder, so the node view finds the
+  /// file. Never replaces a file.
+  Future<CreateResult> _createRoamFile(String path, Uint8List bytes) =>
+      _createAt(path, bytes);
+
+  /// Writes [bytes] as the new file at the app path [path], in the first
+  /// folder's notes or, with a further folder's prefix, in that folder's
+  /// (#330), making the missing folders on the way; then indexes. Never
+  /// replaces a file, and never writes outside the notes.
+  Future<CreateResult> _createAt(String path, Uint8List bytes) async {
     final folder = _folder;
     if (folder == null || _roamDir == null) {
       return const CreateFailed('No folder is indexed.');
     }
-    if (!folder.canWrite) {
-      _refusedFolder = null;
+    // The folder the path is in (#334), with its write access and its
+    // directories by app path.
+    final part = _partFilesOf(path);
+    // A place in a further folder that is not read now (unreadable, or
+    // taken out) must not become a directory `@name` in the first folder;
+    // the first folder's own `@...` directories stay writable (#342 review).
+    // Only a directory: a file named `@draft.org` is a note (round 2).
+    final top = path.split('/').first;
+    if (part == null &&
+        path.contains('/') &&
+        top.startsWith('@') &&
+        !_dirs.containsKey('$_roamPrefix$top')) {
+      return CreateFailed('The notes folder of $top is not read now. Add '
+          'it again in "Folder and index", or choose another place.');
+    }
+    if (!(part?.folder ?? folder).canWrite) {
+      _refusedFolder = part?.folder.uri;
       return const NoWriteAccess();
     }
-    final clean = normalizePath(path);
-    if (clean.isEmpty || clean == '..' || clean.startsWith('../') ||
+    final prefix = part?.part.prefix ?? '';
+    final clean = normalizePath(path.substring(prefix.length));
+    if (clean.isEmpty ||
+        clean == '..' ||
+        clean.startsWith('../') ||
         clean.startsWith('/')) {
       return CreateFailed('$path is not inside roam/.');
     }
-    final parts = clean.split('/');
-    final name = parts.removeLast();
-    // The folders, from the chosen folder down, made where missing.
-    var inFolder = _roamPrefix.endsWith('/')
-        ? _roamPrefix.substring(0, _roamPrefix.length - 1)
-        : _roamPrefix;
-    var dir = _dirs[inFolder] ?? _roamDir!;
+    final names = clean.split('/');
+    final name = names.removeLast();
+    // The folders, from the notes' own folder down, made where missing.
+    // The first folder's directories are keyed by their path in it, a
+    // further folder's by app path.
+    final dirs = part?.dirs ?? _dirs;
+    var key = part == null ? _roamPrefix : prefix;
+    if (key.endsWith('/')) key = key.substring(0, key.length - 1);
+    var dir = part == null ? _dirs[key] ?? _roamDir! : dirs[key];
+    if (dir == null) return const CreateFailed('Its folder was not found.');
     try {
-      for (final part in parts) {
-        inFolder = inFolder.isEmpty ? part : '$inFolder/$part';
-        dir = _dirs[inFolder] ??=
-            await widget.folderAccess.createDirectory(dir, part);
+      for (final next in names) {
+        key = key.isEmpty ? next : '$key/$next';
+        dir = dirs[key] ??=
+            await widget.folderAccess.createDirectory(dir!, next);
       }
-      await widget.folderAccess.createFile(dir, name, bytes);
+      await widget.folderAccess.createFile(dir!, name, bytes);
     } on PlatformException catch (e) {
       return switch (e.code) {
         'exists' => const FileExists(),
@@ -1071,7 +1095,7 @@ class _FolderScreenState extends State<FolderScreen>
       };
     }
     await _rescan();
-    return Created(clean);
+    return Created('$prefix$clean');
   }
 
   /// Opens the note at [path], relative to roam/, in an app chosen in
@@ -1356,6 +1380,7 @@ class _FolderScreenState extends State<FolderScreen>
       };
       _further = plan.further;
       _parts = plan.parts;
+      _partUris = plan.uris;
       _moreFolders = [for (final f in plan.further) f.folder];
       _unreadFolders = plan.unread;
       _scans++;
@@ -1423,9 +1448,26 @@ class _FolderScreenState extends State<FolderScreen>
     if (access == null || folder == null || _unsavedText()) {
       return Future.value();
     }
+    // Its places for new notes go with it (#342 review): a folder added
+    // later could get the same prefix.
+    // Read or not: a folder not read now keeps its prefix (round 2).
+    final index = _partUris.indexOf(uri);
+    final prefix = index > 0 ? _parts[index].prefix : null;
     return _guard((generation) async {
       await access.removeFolder(uri);
       if (mounted) await forgetRoamDirectoryOfFolder(context, uri);
+      if (mounted && prefix != null) {
+        final places = ViewSettingsScope.read(context).notePlaces;
+        if (places.any((p) => p.fileOf('x').startsWith(prefix))) {
+          await ViewSettingsScope.change(
+            context,
+            (s) => s.copyWith(notePlaces: [
+              for (final p in s.notePlaces)
+                if (!p.fileOf('x').startsWith(prefix)) p,
+            ]),
+          );
+        }
+      }
       await _index(generation, folder);
     });
   }
@@ -1723,6 +1765,13 @@ class _FolderScreenState extends State<FolderScreen>
             ),
             Text('Folder: ${_folder?.name}'),
             ..._moreFoldersSection(sheetContext),
+            NotePlacesSection(
+              directories: placeDirectories(
+                roamPrefix: _roamPrefix,
+                firstDirs: _dirs.keys,
+                furtherDirs: [for (final part in _further) part.dirs.keys],
+              ),
+            ),
             OutlinedButton(
                 onPressed: _rescan, child: const Text('Scan again')),
             TextButton(

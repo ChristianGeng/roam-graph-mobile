@@ -5718,6 +5718,41 @@ Numbered 164: #314 took 163.
   symbolic link inside `roam/` is followed, `Roam/` is not taken for `roam/`.
   The Android code has no unit test; the rule is the same.
 
+## 170. Places for new notes, set on each device (#330)
+
+- **What:** the setting "Places for new notes" (`ViewSettings.notePlaces`,
+  `lib/capture/note_places.dart`) lists the folders a new note can go to,
+  each an app path (empty for `roam/` itself, `private/general` inside it,
+  `@private/general` in a further folder, decision 168) with the tags its
+  notes get; the first is the default. The capture screen offers them as
+  "Place" when there are two or more; a note captured from a note, and a
+  new note made for a link, go to the place that holds that note most
+  closely (`notePlaceFor`), else the default. The AI's `create_node` gets
+  a `place` parameter with the places as its values. A place's tags are
+  added to the note's own. `NoteWriter.create` and `createFile` take any
+  app path: the note's folder (decision 168) is found from its prefix,
+  its write access is checked, missing directories are made, and nothing
+  outside its notes is written. Without places nothing changes: new notes
+  go to `roam/` without tags of their own.
+- **Why:** the notes are split into work, general and private parts in
+  two repositories. In Emacs the capture templates `w`, `g` and `p` put a
+  new note in its part with its tag (`:internal:`, none, `:private:`); the
+  app put every new note in the work part, so a private thought written on
+  the phone went to the employer's repository.
+- **Per device:** the same part has a different app path on each device:
+  `private/general` on the laptop, where the private repository is a
+  symbolic link inside `roam/`, and `@private/general` on the phone, where
+  it is a further notes folder. So the places are a device setting, set
+  once in "Folder and index", not part of the notes.
+- **Consequence:** `roam/` holds every note of the first folder but none
+  of a further folder (`@…`), so a note made from a note in a further
+  folder without a place of its own goes to the default place. Undoing a
+  deletion now writes a further folder's note back into its own folder.
+- **Tests:** `test/capture/note_places_test.dart` (paths, tags, the place
+  of a note, the setting, the capture screen),
+  `test/folder/more_folders_test.dart` ("new notes in a place"),
+  `test/edit/add_link_test.dart`, `test/ai/agent_tools_test.dart`.
+
 ## Recommended, not decided
 
 No recommendation is waiting for a decision. The comparison below is kept
