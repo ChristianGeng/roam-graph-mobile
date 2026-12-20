@@ -8,10 +8,14 @@ text on GitHub repeats the entries it contains, with its version. For the
 entries before the changelog existed, the version is given at the end of
 each entry.
 
-## 2026-12-18: The scan and the change check no longer walk hidden folders or folders outside roam/ ([#339](https://github.com/ChristianGeng/roam-graph-mobile/pull/339))
+## 2026-12-20: The scan and the change check no longer walk hidden folders or folders outside roam/ ([#339](https://github.com/ChristianGeng/roam-graph-mobile/pull/339))
 
 - Changed: the scan and the 30-second change check list only what the graph reads: `roam/` when the notes folder has one, else the whole folder (a further folder without `roam/`). Hidden folders (`.git`, `.claude`, …) are never entered. A change outside `roam/` is no longer noticed, and images or conflict copies outside `roam/` are no longer found.
 - Fixed: on the desktop the app no longer keeps a CPU core partly busy between checks when the notes folder holds large tool folders. Step 1 of #338.
+
+## 2026-12-20: The update notice no longer covers the chat's input field ([#341](https://github.com/ChristianGeng/roam-graph-mobile/pull/341))
+
+- Fixed: "Update available" now appears as a banner at the top of the screen, below the title bar, with "View" and "Later". It moves the screen down a little instead of covering its bottom, so the AI chat's input field stays free. Before, it sat at the bottom and stayed there until it was swiped away. "Later" hides it until the next start, and it closes by itself after 30 seconds; the About page still shows the update. Closes #340.
 
 ## 2026-12-17: Several notes folders in one graph ([#335](https://github.com/ChristianGeng/roam-graph-mobile/pull/335))
 
