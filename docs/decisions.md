@@ -5699,6 +5699,10 @@ Numbered 164: #314 took 163.
   `roam/`; its other directories are not listed. A folder without `roam/`
   (a further folder, decision 168) is walked whole, as before, minus hidden
   directories. Hidden *files* are still listed; `isRoamFile` filters them.
+  Whether the folder has a `roam/` is decided from the names in its listing,
+  exactly as `roamPrefix` does, not with `Directory.exists`, which on a disk
+  that ignores case also finds `Roam/`. Symbolic links inside `roam/` are
+  followed as before (a private part linked in as `roam/private`).
 - **Why:** on a measured desktop setup the 30 s check walked about ten times
   as many files as `roam/` holds (agent worktrees in `.claude/`, `.git/`),
   with a `stat` each, keeping a core 15 to 20 % busy for 17 s of 30 s and
@@ -5709,7 +5713,9 @@ Numbered 164: #314 took 163.
   `FolderAccess.kt` does the same with `skipHidden` and `roamName`.
 - **Left:** reacting with `Directory.watch` and the cache limits are steps 2
   and 3 of #338, not done here.
-- **Tests:** `test/folder/desktop_folder_access_test.dart` ("what is walked").
+- **Tests:** `test/folder/desktop_folder_access_test.dart` ("what is walked"):
+  an unreadable hidden or top-level directory proves it is not entered, a
+  symbolic link inside `roam/` is followed, `Roam/` is not taken for `roam/`.
   The Android code has no unit test; the rule is the same.
 
 ## Recommended, not decided

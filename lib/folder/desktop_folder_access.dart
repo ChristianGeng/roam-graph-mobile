@@ -250,10 +250,17 @@ class DesktopFolderAccess implements FolderAccess, MoreFolders {
     // Only what the graph reads is entered (#338): `roam/` when the folder
     // has one (the folder's own files are listed, its other directories
     // are not entered), else the whole folder. Hidden directories never.
+    // The decision uses the names in the listing, exactly as roamPrefix
+    // does: Directory.exists would also find `Roam/` on a disk that ignores
+    // case, and then every directory of the folder would be skipped.
+    final top = await root.list(followLinks: true).toList();
     final onlyRoam = _name(folder.uri) != roamDirectory &&
-        await Directory(_join(folder.uri, roamDirectory)).exists();
+        top.any((e) => e is Directory && _name(e.path) == roamDirectory);
     Future<void> walk(Directory dir, String prefix) async {
-      await for (final entity in dir.list(followLinks: true)) {
+      final entities = prefix.isEmpty
+          ? Stream.fromIterable(top)
+          : dir.list(followLinks: true);
+      await for (final entity in entities) {
         final name = _name(entity.path);
         final path = prefix.isEmpty ? name : '$prefix/$name';
         if (entity is Directory) {

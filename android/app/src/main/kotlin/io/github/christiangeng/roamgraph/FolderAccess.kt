@@ -988,6 +988,10 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         // onlyDir is set at the top only: a folder with roam/ enters nothing
         // else there; without it, everything.
         val enter = if (onlyDir != null && subdirectories.any { it.second == onlyDir }) {
+            // The other directories there are not listed either, as on the
+            // desktop: only roam/ and the folder's own files.
+            val others = subdirectories.filter { it.second != onlyDir }.map { it.second }.toSet()
+            out.removeAll { it["path"] in others }
             subdirectories.filter { it.second == onlyDir }
         } else {
             subdirectories

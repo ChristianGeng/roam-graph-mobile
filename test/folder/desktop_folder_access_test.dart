@@ -231,25 +231,79 @@ void main() {
     });
 
     test('a change outside roam/ does not change the listing', () async {
+      // Picked once: each pick writes state.json, which is listed too.
+      final folder = (await access.pickFolder())!;
       final before = {
-        for (final f in await access.listFiles((await access.pickFolder())!))
-          f.path: f.modified,
+        for (final f in await access.listFiles(folder)) f.path: f.modified,
       };
       write('journal/new.org');
       write('.git/HEAD');
       write('other/e.org');
       final after = {
-        for (final f in await access.listFiles((await access.pickFolder())!))
-          f.path: f.modified,
+        for (final f in await access.listFiles(folder)) f.path: f.modified,
       };
       expect(after, before);
       // A change in roam/ is seen.
       write('roam/new.org');
       final changed = {
-        for (final f in await access.listFiles((await access.pickFolder())!))
-          f.path: f.modified,
+        for (final f in await access.listFiles(folder)) f.path: f.modified,
       };
       expect(changed.keys, contains('roam/new.org'));
+    });
+
+    test('hidden directories and other top-level ones are not entered',
+        () async {
+      // A directory that cannot be read makes the walk fail if it is
+      // entered, so this fails if one is entered and filtered afterwards.
+      write('.git/locked/x.org');
+      write('roam/.claude/locked/y.org');
+      write('journal/locked/z.org');
+      final locked = [
+        '.git${sep}locked',
+        'roam$sep.claude${sep}locked',
+        'journal${sep}locked',
+      ].map((r) => '${dir.path}$sep$r').toList();
+      for (final l in locked) {
+        Process.runSync('chmod', ['000', l]);
+      }
+      addTearDown(() {
+        for (final l in locked) {
+          Process.runSync('chmod', ['755', l]);
+        }
+      });
+      final listed = await paths(dir.path);
+      expect(listed, containsAll(['roam/a.org', 'roam/sub/b.org']));
+    }, skip: Platform.isWindows ? 'chmod' : null);
+
+    test('a symbolic link inside roam/ to a folder elsewhere is followed',
+        () async {
+      // As in a graph whose private part is another repository, linked in
+      // as roam/private.
+      final elsewhere = Directory.systemTemp.createTempSync('roam-private');
+      addTearDown(() => elsewhere.deleteSync(recursive: true));
+      Directory('${elsewhere.path}${sep}general').createSync();
+      File('${elsewhere.path}${sep}general${sep}g.org').writeAsStringSync('G');
+      Directory('${elsewhere.path}$sep.git').createSync();
+      File('${elsewhere.path}$sep.git${sep}HEAD').writeAsStringSync('x');
+      Link('${dir.path}${sep}roam${sep}private').createSync(elsewhere.path);
+      final listed = await paths(dir.path);
+      expect(listed,
+          containsAll(['roam/private', 'roam/private/general/g.org']));
+      expect(listed.where((p) => p.contains('.git')), isEmpty);
+    }, skip: Platform.isWindows ? 'links need extra rights on Windows' : null);
+
+    test('a directory named Roam is not taken for roam/', () async {
+      // On a disk that ignores case, Directory('roam').exists() also finds
+      // Roam/; the listing's names decide, as roamPrefix does.
+      final plain = Directory.systemTemp.createTempSync('roam-capital');
+      addTearDown(() => plain.deleteSync(recursive: true));
+      Directory('${plain.path}${sep}Roam${sep}sub')
+          .createSync(recursive: true);
+      File('${plain.path}${sep}Roam${sep}sub${sep}n.org')
+          .writeAsStringSync('N');
+      File('${plain.path}${sep}top.org').writeAsStringSync('T');
+      expect(await paths(plain.path),
+          containsAll(['top.org', 'Roam', 'Roam/sub', 'Roam/sub/n.org']));
     });
 
     test('isHiddenDirectory', () {
