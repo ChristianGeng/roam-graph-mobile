@@ -8,6 +8,10 @@ text on GitHub repeats the entries it contains, with its version. For the
 entries before the changelog existed, the version is given at the end of
 each entry.
 
+## 2026-12-20: The update notice no longer covers the chat's input field ([#341](https://github.com/ChristianGeng/roam-graph-mobile/pull/341))
+
+- Fixed: "Update available" now appears as a banner at the top of the screen, below the title bar, with "View" and "Later". It moves the screen down a little instead of covering its bottom, so the AI chat's input field stays free. Before, it sat at the bottom and stayed there until it was swiped away. "Later" hides it until the next start, and it closes by itself after 30 seconds; the About page still shows the update. Closes #340.
+
 ## 2026-12-17: Several notes folders in one graph ([#335](https://github.com/ChristianGeng/roam-graph-mobile/pull/335))
 
 - Added: "Add notes folder" in "Folder and index" reads another folder (for example the private notes) into the same graph. Links across folders work, each note records its folder, and an ID found in two folders is reported. "Notes folder on the computer with Emacs" can be set for each further folder there.
