@@ -19,7 +19,8 @@ import 'platform/chat_background.dart';
 import 'platform/desktop.dart';
 import 'platform/follow_emacs.dart';
 import 'platform/text_drop.dart';
-import 'platform/update_check.dart' show UpdateChecker, ViewSettingsUpdateSettings;
+import 'platform/update_check.dart'
+    show UpdateChecker, ViewSettingsUpdateSettings;
 import 'platform/update_notification.dart';
 import 'node_view/web_links.dart' show openUrlOnDevice;
 import 'platform/voice_work.dart';
@@ -40,13 +41,17 @@ Future<void> main() async {
   // Emacs tells the graph which node is at point (#117); not awaited, so
   // the window opens at once. Closing the window removes follow.json.
   if (isDesktop) {
-    unawaited(startFollowing().then((server) {
-      if (server == null) return;
-      AppLifecycleListener(onExitRequested: () async {
-        await server.close();
-        return AppExitResponse.exit;
-      });
-    }));
+    unawaited(
+      startFollowing().then((server) {
+        if (server == null) return;
+        AppLifecycleListener(
+          onExitRequested: () async {
+            await server.close();
+            return AppExitResponse.exit;
+          },
+        );
+      }),
+    );
   }
   runApp(const RoamGraphApp());
 }
@@ -174,8 +179,8 @@ class _AppBodyState extends State<_AppBody> {
 
   @override
   Widget build(BuildContext context) {
-    final scope =
-        context.dependOnInheritedWidgetOfExactType<ViewSettingsScope>();
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<ViewSettingsScope>();
     final notifier = scope?.notifier;
     if (notifier != null && notifier != _notifier) {
       // The settings host creates its notifier once; build the checker
@@ -208,23 +213,17 @@ class _AppBodyState extends State<_AppBody> {
               child: UpdateCheckerWidget(
                 checker: checker,
                 loaded: scope?.loaded,
-                onUpdateAvailable: (release) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Update available: ${release.name}'),
-                      action: SnackBarAction(
-                        label: 'View',
-                        onPressed: () =>
-                            openUrlOnDevice(Uri.parse(release.htmlUrl)),
-                      ),
-                    ),
-                  );
-                },
+                onUpdateAvailable: (release) => showUpdateBanner(
+                  ScaffoldMessenger.of(context),
+                  release,
+                  onView: () => openUrlOnDevice(Uri.parse(release.htmlUrl)),
+                ),
                 child: WindowDropTarget(child: child ?? const SizedBox()),
               ),
             ),
       home: FolderScreen(
-        folderAccess: widget.folderAccess ??
+        folderAccess:
+            widget.folderAccess ??
             (isDesktop
                 ? const DesktopFolderAccess()
                 : const PlatformFolderAccess()),
