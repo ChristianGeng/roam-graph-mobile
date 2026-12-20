@@ -926,7 +926,10 @@ class AgentWriter {
     // Read directly: "" is roam/ itself, only a missing place means the
     // default (#342 review).
     final askedPlace = args['place'];
-    final place = _place(askedPlace is String ? askedPlace : null);
+    if (askedPlace != null && askedPlace is! String) {
+      throw const ToolError('place must be a string.');
+    }
+    final place = _place(askedPlace as String?);
     final id = newOrgId(_random);
     final content = nodeFileText(
       id: id,

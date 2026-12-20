@@ -808,6 +808,54 @@ void main() {
     ]);
   });
 
+  testWidgets('removing a further folder that is not read drops its places '
+      'too (#342 review round 2)', (tester) async {
+    final settings = MemoryViewSettingsStore(
+      const ViewSettings(
+        notePlaces: [NotePlace(''), NotePlace('@gone/general')],
+      ),
+    );
+    final access = FakeTwoFolders(
+      saved: org,
+      files: someFiles(),
+      texts: someTexts,
+      more: [
+        const ChosenFolder(
+          uri: 'content://tree/gone',
+          name: 'gone',
+          hasAccess: false,
+        ),
+      ],
+    );
+    await start(tester, access, viewSettings: settings);
+    await openFolderSheet(tester);
+    final remove = find.descendant(
+      of: find.byKey(const ValueKey('unread-folder-content://tree/gone')),
+      matching: find.text('Remove'),
+    );
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(settings.settings.notePlaces, const [NotePlace('')]);
+  });
+
+  testWidgets('a note file named @… in roam/ itself is still written '
+      '(#342 review round 2)', (tester) async {
+    final access = FakeTwoFolders(
+      saved: writableOrg,
+      files: someFiles(),
+      texts: someTexts,
+    );
+    await start(tester, access);
+    final result = await lastWriter!.create(
+      '@draft.org',
+      ':PROPERTIES:\n:ID: d\n:END:\n#+title: D\n',
+    );
+    await tester.pumpAndSettle();
+    expect(result, isA<Created>());
+    expect(access.created.single.$2, '@draft.org');
+  });
+
   group('review round 3 of #335', () {
     tearDown(() => UnsavedText.mark(_editor, false));
 

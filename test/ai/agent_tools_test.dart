@@ -588,6 +588,9 @@ void main() {
       ];
       expect(created.single.key, matches(RegExp(r'^\d{14}-top\.org$')));
       expect(created.single.value, isNot(contains('internal')));
+      // A place that is not a string is an error, not the default.
+      expect(await call('create_node', {'title': 'Odd', 'place': 5}),
+          contains('place must be a string'));
     });
   });
 }

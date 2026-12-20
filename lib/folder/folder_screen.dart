@@ -219,6 +219,9 @@ class _FolderScreenState extends State<FolderScreen>
   /// The parts of the latest scan (#334).
   List<NotesPart> _parts = const [];
 
+  /// The URIs of the folders of [_parts], in the same order.
+  List<String> _partUris = const [];
+
   /// The roots of the folders the index holds, by URI: a folder that
   /// cannot be listed keeps its root, so the index stays (#334). The one
   /// source for the scan and for the check for changes.
@@ -1046,8 +1049,10 @@ class _FolderScreenState extends State<FolderScreen>
     // A place in a further folder that is not read now (unreadable, or
     // taken out) must not become a directory `@name` in the first folder;
     // the first folder's own `@...` directories stay writable (#342 review).
+    // Only a directory: a file named `@draft.org` is a note (round 2).
     final top = path.split('/').first;
     if (part == null &&
+        path.contains('/') &&
         top.startsWith('@') &&
         !_dirs.containsKey('$_roamPrefix$top')) {
       return CreateFailed('The notes folder of $top is not read now. Add '
@@ -1375,6 +1380,7 @@ class _FolderScreenState extends State<FolderScreen>
       };
       _further = plan.further;
       _parts = plan.parts;
+      _partUris = plan.uris;
       _moreFolders = [for (final f in plan.further) f.folder];
       _unreadFolders = plan.unread;
       _scans++;
@@ -1444,11 +1450,9 @@ class _FolderScreenState extends State<FolderScreen>
     }
     // Its places for new notes go with it (#342 review): a folder added
     // later could get the same prefix.
-    final prefix = _further
-        .where((p) => p.folder.uri == uri)
-        .firstOrNull
-        ?.part
-        .prefix;
+    // Read or not: a folder not read now keeps its prefix (round 2).
+    final index = _partUris.indexOf(uri);
+    final prefix = index > 0 ? _parts[index].prefix : null;
     return _guard((generation) async {
       await access.removeFolder(uri);
       if (mounted) await forgetRoamDirectoryOfFolder(context, uri);
