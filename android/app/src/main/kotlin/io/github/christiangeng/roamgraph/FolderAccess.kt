@@ -51,9 +51,13 @@ import java.util.concurrent.Executors
  *   permission is taken and nothing is saved.
  * - removeFolder({uri}) -> true; the folder is no longer one of the further
  *   folders and its access is given back
- * - listFiles({uri, skipDirs}) -> [{path, uri, directory, modified, size}]
- *   for every file and directory below the folder, with paths relative to
- *   it, leaving out (and not entering) directories named in skipDirs
+ * - listFiles({uri, skipDirs, skipHidden, roamName}) ->
+ *   [{path, uri, directory, modified, size}] for the files and directories
+ *   below the folder, with paths relative to it, leaving out (and not
+ *   entering) directories named in skipDirs and, with skipHidden, those
+ *   whose name starts with a dot. A folder that has a directory called
+ *   roamName (and is not called so itself) lists its own files and enters
+ *   only that directory (#338)
  * - readFiles({uris}) -> [bytes or null] for each URI, read on the scan
  *   thread; null if a file cannot be read
  * - openElsewhere({uri}) -> true if Android's app chooser was shown to
@@ -177,7 +181,9 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
                     return
                 }
                 val skipDirs = call.argument<List<String>>("skipDirs") ?: emptyList()
-                listFiles(uri, skipDirs.toSet(), result)
+                val skipHidden = call.argument<Boolean>("skipHidden") ?: false
+                val roamName = call.argument<String>("roamName")
+                listFiles(uri, skipDirs.toSet(), skipHidden, roamName, result)
             }
             "readFiles" -> {
                 val uris = call.argument<List<String>>("uris")
@@ -896,12 +902,24 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         throw IllegalStateException("Could not save $name; it is unchanged.")
     }
 
-    private fun listFiles(uriString: String, skipDirs: Set<String>, result: MethodChannel.Result) {
+    private fun listFiles(
+        uriString: String,
+        skipDirs: Set<String>,
+        skipHidden: Boolean,
+        roamName: String?,
+        result: MethodChannel.Result,
+    ) {
         executor.execute {
             try {
                 val tree = Uri.parse(uriString)
                 val files = ArrayList<Map<String, Any>>()
-                walk(tree, DocumentsContract.getTreeDocumentId(tree), "", skipDirs, files)
+                // A folder that is not itself roam/ but has it enters only roam/.
+                val onlyDir = if (roamName != null && displayName(tree, true) != roamName) {
+                    roamName
+                } else {
+                    null
+                }
+                walk(tree, DocumentsContract.getTreeDocumentId(tree), "", skipDirs, skipHidden, onlyDir, files)
                 mainThread.post { result.success(files) }
             } catch (e: Exception) {
                 mainThread.post { result.error("list_failed", e.message, null) }
@@ -928,6 +946,8 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
         documentId: String,
         prefix: String,
         skipDirs: Set<String>,
+        skipHidden: Boolean,
+        onlyDir: String?,
         out: MutableList<Map<String, Any>>,
     ) {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId)
@@ -948,7 +968,8 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
                 if (id != null && name != null) {
                     val path = if (prefix.isEmpty()) name else "$prefix/$name"
                     val isDirectory = c.getString(2) == Document.MIME_TYPE_DIR
-                    if (!(isDirectory && name in skipDirs)) {
+                    val hidden = skipHidden && name.startsWith(".")
+                    if (!(isDirectory && (name in skipDirs || hidden))) {
                         out.add(
                             mapOf(
                                 "path" to path,
@@ -964,8 +985,19 @@ class FolderAccess(private val activity: Activity) : MethodChannel.MethodCallHan
                 }
             }
         }
-        for ((id, path) in subdirectories) {
-            walk(tree, id, path, skipDirs, out)
+        // onlyDir is set at the top only: a folder with roam/ enters nothing
+        // else there; without it, everything.
+        val enter = if (onlyDir != null && subdirectories.any { it.second == onlyDir }) {
+            // The other directories there are not listed either, as on the
+            // desktop: only roam/ and the folder's own files.
+            val others = subdirectories.filter { it.second != onlyDir }.map { it.second }.toSet()
+            out.removeAll { it["path"] in others }
+            subdirectories.filter { it.second == onlyDir }
+        } else {
+            subdirectories
+        }
+        for ((id, path) in enter) {
+            walk(tree, id, path, skipDirs, skipHidden, null, out)
         }
     }
 
