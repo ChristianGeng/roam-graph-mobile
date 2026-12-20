@@ -10,7 +10,7 @@ each entry.
 
 ## 2026-12-20: The update notice no longer covers the chat's input field ([#341](https://github.com/ChristianGeng/roam-graph-mobile/pull/341))
 
-- Fixed: "Update available" now appears as a banner at the top of the screen, below the title bar, with "View" and "Later". It moves the screen down a little instead of covering its bottom, so the AI chat's input field stays free. Before, it sat at the bottom and stayed there until it was swiped away. "Later" hides it until the next start; the About page still shows the update. Closes #340.
+- Fixed: "Update available" now appears as a banner at the top of the screen, below the title bar, with "View" and "Later". It moves the screen down a little instead of covering its bottom, so the AI chat's input field stays free. Before, it sat at the bottom and stayed there until it was swiped away. "Later" hides it until the next start, and it closes by itself after 30 seconds; the About page still shows the update. Closes #340.
 
 ## 2026-12-17: Several notes folders in one graph ([#335](https://github.com/ChristianGeng/roam-graph-mobile/pull/335))
 

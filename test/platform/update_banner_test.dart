@@ -62,9 +62,13 @@ void main() {
     await tester.enterText(find.byKey(const ValueKey('input')), 'hello');
     expect(find.text('hello'), findsOneWidget);
 
-    // It stays until it is answered, without covering anything.
-    await tester.pump(const Duration(minutes: 1));
+    // It stays a while without covering anything, then closes by itself,
+    // so on a short screen it never crowds out the input for long.
+    await tester.pump(updateBannerTime - const Duration(seconds: 1));
     expect(banner, findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(banner, findsNothing);
   });
 
   testWidgets('"Later" hides the notice', (tester) async {
@@ -96,5 +100,10 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('show')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('update-banner')), findsOneWidget);
+    // The first banner's timer is gone: the second one stays its full time.
+    await tester.pump(updateBannerTime - const Duration(seconds: 1));
+    expect(find.byKey(const ValueKey('update-banner')), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
   });
 }

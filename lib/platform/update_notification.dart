@@ -2,6 +2,8 @@
 /// About page, and the widget that checks for updates on start (#247).
 library;
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'update_check.dart';
@@ -86,34 +88,41 @@ class _UpdateCheckerWidgetState extends State<UpdateCheckerWidget> {
 /// earlier snack bar sat at the bottom and, having an action, never timed
 /// out (Flutter's `SnackBar.persist` defaults to true then), so it covered
 /// the chat's input field until it was dismissed. "Later" hides the banner;
-/// the next start checks again, and the About page keeps the status.
+/// the next start checks again, and the About page keeps the status. The
+/// banner also closes by itself after [updateBannerTime], so on a short
+/// screen with the keyboard open it never crowds out the input for long.
 void showUpdateBanner(
   ScaffoldMessengerState messenger,
   GitHubRelease release, {
   required VoidCallback onView,
 }) {
-  messenger
-    ..hideCurrentMaterialBanner()
-    ..showMaterialBanner(
-      MaterialBanner(
-        key: const ValueKey('update-banner'),
-        content: Text('Update available: ${release.name}'),
-        leading: const Icon(Icons.system_update_alt),
-        actions: [
-          TextButton(
-            key: const ValueKey('update-banner-later'),
-            onPressed: messenger.hideCurrentMaterialBanner,
-            child: const Text('Later'),
-          ),
-          TextButton(
-            key: const ValueKey('update-banner-view'),
-            onPressed: () {
-              messenger.hideCurrentMaterialBanner();
-              onView();
-            },
-            child: const Text('View'),
-          ),
-        ],
-      ),
-    );
+  messenger.hideCurrentMaterialBanner();
+  final controller = messenger.showMaterialBanner(
+    MaterialBanner(
+      key: const ValueKey('update-banner'),
+      content: Text('Update available: ${release.name}'),
+      leading: const Icon(Icons.system_update_alt),
+      actions: [
+        TextButton(
+          key: const ValueKey('update-banner-later'),
+          onPressed: messenger.hideCurrentMaterialBanner,
+          child: const Text('Later'),
+        ),
+        TextButton(
+          key: const ValueKey('update-banner-view'),
+          onPressed: () {
+            messenger.hideCurrentMaterialBanner();
+            onView();
+          },
+          child: const Text('View'),
+        ),
+      ],
+    ),
+  );
+  final timer = Timer(updateBannerTime, controller.close);
+  // Answered or replaced earlier: the timer must not close another banner.
+  controller.closed.then((_) => timer.cancel());
 }
+
+/// How long the update banner stays when it is not answered (#341).
+const updateBannerTime = Duration(seconds: 30);
