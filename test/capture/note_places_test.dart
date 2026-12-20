@@ -140,6 +140,9 @@ void main() {
             'roam/work',
             'roam/daily',
             'roam/.x',
+            // A place would not keep these (#342 review).
+            'roam/a:b',
+            'roam/work/@x',
             'journal',
           ],
           furtherDirs: [
@@ -240,6 +243,46 @@ void main() {
         written['@other/private/20261220120000-memo.org'],
         contains('[[file:20261220120000-memo.m4a][Recording]]'),
       );
+    });
+
+    testWidgets('after the recording is written, the place cannot change '
+        '(#342 review)', (tester) async {
+      final written = <String, String>{};
+      var first = true;
+      final writer = NoteWriter(
+        create: (path, text) async {
+          if (first) {
+            first = false;
+            return const FileExists();
+          }
+          written[path] = text;
+          return Created(path);
+        },
+        createFile: (path, bytes) async {
+          written[path] = '<${bytes.length} bytes>';
+          return Created(path);
+        },
+        allowWriting: () async {},
+        places: () => places,
+      );
+      await openCapture(
+        tester,
+        writer,
+        linkTo: (id: 'p', title: 'P'),
+        recording: KeptRecording(
+          extension: 'm4a',
+          bytes: Uint8List.fromList([1, 2, 3]),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('capture-keep-recording')));
+      await tester.pump();
+      await save(tester, 'Memo');
+      // The note was not written, the recording was: the place is fixed.
+      expect(written.keys, ['@other/private/20261220120000-memo.m4a']);
+      final field = tester.widget<DropdownButtonFormField<NotePlace>>(
+        find.byType(DropdownButtonFormField<NotePlace>),
+      );
+      expect(field.onChanged, isNull);
     });
   });
 }

@@ -1043,6 +1043,16 @@ class _FolderScreenState extends State<FolderScreen>
     // The folder the path is in (#334), with its write access and its
     // directories by app path.
     final part = _partFilesOf(path);
+    // A place in a further folder that is not read now (unreadable, or
+    // taken out) must not become a directory `@name` in the first folder;
+    // the first folder's own `@...` directories stay writable (#342 review).
+    final top = path.split('/').first;
+    if (part == null &&
+        top.startsWith('@') &&
+        !_dirs.containsKey('$_roamPrefix$top')) {
+      return CreateFailed('The notes folder of $top is not read now. Add '
+          'it again in "Folder and index", or choose another place.');
+    }
     if (!(part?.folder ?? folder).canWrite) {
       _refusedFolder = part?.folder.uri;
       return const NoWriteAccess();
@@ -1432,9 +1442,28 @@ class _FolderScreenState extends State<FolderScreen>
     if (access == null || folder == null || _unsavedText()) {
       return Future.value();
     }
+    // Its places for new notes go with it (#342 review): a folder added
+    // later could get the same prefix.
+    final prefix = _further
+        .where((p) => p.folder.uri == uri)
+        .firstOrNull
+        ?.part
+        .prefix;
     return _guard((generation) async {
       await access.removeFolder(uri);
       if (mounted) await forgetRoamDirectoryOfFolder(context, uri);
+      if (mounted && prefix != null) {
+        final places = ViewSettingsScope.read(context).notePlaces;
+        if (places.any((p) => p.fileOf('x').startsWith(prefix))) {
+          await ViewSettingsScope.change(
+            context,
+            (s) => s.copyWith(notePlaces: [
+              for (final p in s.notePlaces)
+                if (!p.fileOf('x').startsWith(prefix)) p,
+            ]),
+          );
+        }
+      }
       await _index(generation, folder);
     });
   }

@@ -774,6 +774,40 @@ void main() {
     });
   });
 
+  testWidgets('removing a further folder drops its places for new notes '
+      '(#342 review)', (tester) async {
+    final settings = MemoryViewSettingsStore(
+      const ViewSettings(
+        notePlaces: [
+          NotePlace(''),
+          NotePlace('@org-private/general'),
+          NotePlace('work', ['internal']),
+        ],
+      ),
+    );
+    final access = FakeTwoFolders(
+      saved: org,
+      files: someFiles(),
+      texts: {...someTexts, ...privateTexts},
+      more: [privateFolder],
+      privateFiles: privateNotes(),
+    );
+    await start(tester, access, viewSettings: settings);
+    await openFolderSheet(tester);
+    final remove = find.descendant(
+      of: find.byKey(const ValueKey('more-folder-content://tree/private')),
+      matching: find.text('Remove'),
+    );
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(access.more, isEmpty);
+    expect(settings.settings.notePlaces, const [
+      NotePlace(''),
+      NotePlace('work', ['internal']),
+    ]);
+  });
+
   group('review round 3 of #335', () {
     tearDown(() => UnsavedText.mark(_editor, false));
 
@@ -1269,6 +1303,27 @@ void main() {
       }
       expect(access.created, isEmpty);
       expect(access.createdPrivate, isEmpty);
+    });
+
+    testWidgets('a place in a folder that is not read is refused, not made '
+        'in the first folder (#342 review)', (tester) async {
+      final access = FakeTwoFolders(
+        saved: writableOrg,
+        files: someFiles(),
+        texts: {...someTexts, ...privateTexts},
+        more: const [],
+        privateFiles: privateNotes(),
+      );
+      await start(tester, access);
+      expect(
+        await lastWriter!.create('@org-private/general/n.org', note('n')),
+        isA<CreateFailed>(),
+      );
+      expect(access.created, isEmpty);
+      expect(
+        access.files.where((f) => f.path.contains('@org-private')),
+        isEmpty,
+      );
     });
 
     testWidgets('places are added, tagged, made default and removed in '

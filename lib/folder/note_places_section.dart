@@ -215,7 +215,10 @@ List<String> placeDirectories({
 }) {
   bool shown(String path) {
     final parts = path.split('/');
-    return !parts.any((p) => p.startsWith('.')) &&
+    // Only paths a place keeps (cleanPlacePath), so a place picked here
+    // is still there after a restart (#342 review).
+    return cleanPlacePath(path) == path &&
+        !parts.any((p) => p.startsWith('.')) &&
         parts.where((p) => !p.startsWith('@')).firstOrNull != 'daily';
   }
 

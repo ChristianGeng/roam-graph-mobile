@@ -323,7 +323,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
             'allow access, then save.';
         _needsWriteAccess = true;
       case WrittenNotIndexed(:final path, :final message):
-        _problem = 'Saved as roam/$path, but the folder could not be '
+        _problem = 'Saved as ${path.startsWith('@') ? path : 'roam/$path'}, but the folder could not be '
             'indexed: $message. The node appears after the next scan.';
         _written = true;
         // Written: nothing unsaved is left to protect from the folder check.
@@ -470,7 +470,9 @@ class _CaptureScreenState extends State<CaptureScreen> {
                           : '${place.label}  :${place.tags.join(':')}:'),
                     ),
                 ],
-                onChanged: _saving || _written
+                // Once the recording is written next to the note, the
+                // place stays: else the link would point elsewhere.
+                onChanged: _saving || _written || _recordingFile != null
                     ? null
                     : (place) => setState(() => _place = place),
               ),

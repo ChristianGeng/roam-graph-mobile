@@ -923,7 +923,10 @@ class AgentWriter {
     if (last != null && !time.isAfter(last.add(const Duration(seconds: 1)))) {
       time = last.add(const Duration(seconds: 1));
     }
-    final place = _place(_string(args, 'place', required: false));
+    // Read directly: "" is roam/ itself, only a missing place means the
+    // default (#342 review).
+    final askedPlace = args['place'];
+    final place = _place(askedPlace is String ? askedPlace : null);
     final id = newOrgId(_random);
     final content = nodeFileText(
       id: id,
@@ -957,10 +960,11 @@ class AgentWriter {
   }
 
   /// The place for a new note (#330): the one named [asked] (its path, or
-  /// its label with the slash), else the default; null without places.
-  NotePlace? _place(String asked) {
+  /// its label with the slash; "" is roam/), else the default; null
+  /// without places.
+  NotePlace? _place(String? asked) {
     final places = writer.places();
-    if (asked.isEmpty || places.isEmpty) return places.firstOrNull;
+    if (asked == null || places.isEmpty) return places.firstOrNull;
     final wanted = asked == 'roam/' ? '' : cleanPlacePath(asked);
     for (final place in places) {
       if (place.path == wanted) return place;

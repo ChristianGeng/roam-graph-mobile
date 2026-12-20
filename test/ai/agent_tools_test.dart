@@ -577,6 +577,18 @@ void main() {
           await call('create_node', {'title': 'X', 'place': 'elsewhere'}),
           contains('there is no place elsewhere'));
     });
+
+    test('"" names roam/ itself, not the default (#342 review)', () async {
+      agent = make(places: const [NotePlace('work', ['internal']), NotePlace('')]);
+      agent.startMessage();
+      await call('create_node', {'title': 'Top', 'place': ''});
+      final created = [
+        for (final e in store.files.entries)
+          if (!start.containsKey(e.key)) e,
+      ];
+      expect(created.single.key, matches(RegExp(r'^\d{14}-top\.org$')));
+      expect(created.single.value, isNot(contains('internal')));
+    });
   });
 }
 
