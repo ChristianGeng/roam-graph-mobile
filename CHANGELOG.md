@@ -8,6 +8,11 @@ text on GitHub repeats the entries it contains, with its version. For the
 entries before the changelog existed, the version is given at the end of
 each entry.
 
+## 2026-12-20: Choose where a new note goes (work, general, private) ([#342](https://github.com/ChristianGeng/roam-graph-mobile/pull/342))
+
+- New: "Places for new notes" in "Folder and index" lists the folders a new note can go to on this device, each with tags its notes get (such as `internal` or `private`); the first is the default. A folder of a further notes folder can be a place, so on the phone a new note can go to the private notes. Without places, new notes go to `roam/` as before.
+- New: the capture screen has a "Place" choice when there are two places or more. A note captured from another note, and a new note made for a link, go to that note's place; the AI's `create_node` can name a place. A kept voice recording goes next to its note. Closes #330.
+
 ## 2026-12-20: The scan and the change check no longer walk hidden folders or folders outside roam/ ([#339](https://github.com/ChristianGeng/roam-graph-mobile/pull/339))
 
 - Changed: the scan and the 30-second change check list only what the graph reads: `roam/` when the notes folder has one, else the whole folder (a further folder without `roam/`). Hidden folders (`.git`, `.claude`, …) are never entered. A change outside `roam/` is no longer noticed, and images or conflict copies outside `roam/` are no longer found.

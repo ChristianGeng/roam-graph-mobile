@@ -6,6 +6,7 @@ import 'package:roam_graph_mobile/ai/agent_tools.dart';
 import 'package:roam_graph_mobile/ai/ai_chat.dart';
 import 'package:roam_graph_mobile/ai/ai_visibility.dart';
 import 'package:roam_graph_mobile/capture/capture_screen.dart';
+import 'package:roam_graph_mobile/capture/note_places.dart';
 import 'package:roam_graph_mobile/edit/agent_changes.dart';
 import 'package:roam_graph_mobile/edit/note_editor.dart';
 
@@ -67,7 +68,8 @@ void main() {
   late AgentWriter agent;
   late NoteEditor editor;
 
-  AgentWriter make({int limit = 30}) => AgentWriter(
+  AgentWriter make({int limit = 30, List<NotePlace> places = const []}) =>
+      AgentWriter(
         writer: NoteWriter(
           create: (name, text) async {
             if (store.files.containsKey(name)) return const FileExists();
@@ -76,6 +78,7 @@ void main() {
           },
           allowWriting: () async {},
           editor: editor,
+          places: () => places,
         ),
         visibleGraph: () => private.visibleGraph(graphOf(store.files)),
         hiddenIds: () => private.hiddenIds(graphOf(store.files)),
@@ -540,6 +543,41 @@ void main() {
     await changes.undoAll(editor, create: agent.writer.create);
     expect(store.files, start);
   });
+
+  group('create_node in a place (#330)', () {
+    const places = [NotePlace('work', ['internal']), NotePlace('home')];
+
+    test('the place parameter is offered only with two places or more', () {
+      Map<String, Object?> properties(AgentWriter writer) =>
+          (writer.tools.firstWhere((t) => t.name == 'create_node').parameters[
+              'properties']! as Map<String, Object?>);
+      expect(properties(agent).containsKey('place'), isFalse);
+      expect(properties(make(places: const [NotePlace('work')]))
+          .containsKey('place'), isFalse);
+      expect((properties(make(places: places))['place']!
+          as Map<String, Object?>)['enum'], ['work', 'home']);
+    });
+
+    test('by default the first place, with its tags; another when named',
+        () async {
+      agent = make(places: places);
+      agent.startMessage();
+      await call('create_node', {'title': 'Plan B', 'tags': ['draft']});
+      await call('create_node', {'title': 'Garden', 'place': 'home'});
+      final created = {
+        for (final e in store.files.entries)
+          if (!start.containsKey(e.key)) e.key: e.value,
+      };
+      final work = created.entries.firstWhere((e) => e.key.startsWith('work/'));
+      expect(work.key, matches(RegExp(r'^work/\d{14}-plan_b\.org$')));
+      expect(work.value, contains('#+filetags: :draft:internal:\n'));
+      final home = created.entries.firstWhere((e) => e.key.startsWith('home/'));
+      expect(home.value, isNot(contains('#+filetags')));
+      expect(
+          await call('create_node', {'title': 'X', 'place': 'elsewhere'}),
+          contains('there is no place elsewhere'));
+    });
+  });
 }
 
 /// The same files, seen as another folder.
@@ -548,4 +586,5 @@ class OtherFolderStore extends MemoryNoteStore {
 
   @override
   String historyKey(String path) => 'other\n$path';
+
 }

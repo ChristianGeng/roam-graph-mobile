@@ -183,7 +183,10 @@ class _EditScreenState extends State<EditScreen> {
   /// (#135); a selection is replaced and becomes the link's description.
   Future<void> _insertLink(RoamGraph graph) async {
     final target = await chooseLinkTarget(context, widget.writer, graph,
-        excluded: {widget.node.id}, title: 'Insert a link to', tell: _tell);
+        excluded: {widget.node.id},
+        title: 'Insert a link to',
+        fromFile: widget.node.file,
+        tell: _tell);
     if (target == null || !mounted) return;
     final text = _text.text;
     final selection = _text.selection;

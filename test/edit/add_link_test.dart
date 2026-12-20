@@ -1,8 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:roam_graph_mobile/capture/note_places.dart';
 import 'package:roam_graph_mobile/edit/note_editor.dart';
 import 'package:roam_graph_mobile/graph_view/graph_screen.dart';
 import 'package:roam_graph_mobile/node_view/node_screen.dart';
+import 'package:roam_graph_mobile/settings/view_settings.dart';
 
 import '../graph_view/graph_screen_test.dart' show MemoryNodeMemory;
 import '../widget_test.dart';
@@ -186,6 +188,40 @@ void main() {
       await tester.pumpAndSettle();
       await choose(tester, 'A', find.widgetWithText(ListTile, 'A'));
       expect(text.text, 'See [[id:a][the first note]].\n');
+    });
+  });
+
+  group('a new note for a link goes to the place of the note (#330)', () {
+    testWidgets('the source note\'s place and its tags, not the default',
+        (tester) async {
+      final access = withNotes(saved: writableOrg);
+      await start(tester, access,
+          viewSettings: MemoryViewSettingsStore(ViewSettings.withDefaults()
+              .copyWith(notePlaces: const [
+            NotePlace('inbox'),
+            NotePlace('', ['work']),
+          ])));
+      await tester.pumpAndSettle();
+      NodeScreen.open(
+        tester.element(find.byType(GraphScreen)),
+        graph: lastGraph!,
+        id: 'b',
+        readNote: (path) async => access.texts['roam/$path'],
+        nodeMemory: MemoryNodeMemory(),
+        writer: lastWriter,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('add-link')));
+      await tester.pumpAndSettle();
+      await choose(tester, 'New idea', find.text('New note "New idea"'));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      final (dir, name) = access.created.single;
+      // b is in roam/ itself, so the note goes there, not to inbox/.
+      expect(dir, 'content://r');
+      final text = access.texts['roam/$name']!;
+      expect(text, contains('#+title: New idea\n#+filetags: :work:\n'));
     });
   });
 }

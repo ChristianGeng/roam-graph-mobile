@@ -736,6 +736,7 @@ class _NodeScreenState extends State<NodeScreen> {
         proposed: proposed,
         excluded: {node.id},
         title: 'Link ${node.displayTitle} to',
+        fromFile: node.file,
         tell: _tell);
     if (target == null || !mounted) return;
     await addSeeAlso(context, writer, from: node, to: target, tell: _tell);
@@ -750,6 +751,7 @@ class _NodeScreenState extends State<NodeScreen> {
         proposed: proposed,
         excluded: {node.id},
         title: 'Link to ${node.displayTitle} from',
+        fromFile: node.file,
         tell: _tell);
     if (target == null || !mounted) return;
     // A new note is in the graph once it is indexed.

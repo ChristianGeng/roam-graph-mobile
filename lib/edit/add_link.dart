@@ -21,12 +21,14 @@ typedef LinkTarget = ({String id, String title, String? newFile});
 /// Chooses what to link to; a new note is written at once, as capture
 /// writes one (#11): `<time>-<slug>.org`, a new `:ID:`, `#+title:`. It
 /// does not open. Null if nothing was chosen, or the new note could not
-/// be written; [tell] then says why.
+/// be written; [tell] then says why. The new note goes to the place of the
+/// note at [fromFile] (#330), with that place's tags.
 Future<LinkTarget?> chooseLinkTarget(
   BuildContext context,
   NoteWriter writer,
   RoamGraph graph, {
   required void Function(String message) tell,
+  String? fromFile,
   RoamNode? proposed,
   Set<String> excluded = const {},
   String title = 'Link to',
@@ -41,9 +43,13 @@ Future<LinkTarget?> chooseLinkTarget(
       return (id: node.id, title: node.displayTitle, newFile: null);
     case NewNoteTitle(title: final newTitle):
       final id = newOrgId();
-      final fileName = nodeFileName(now(), newTitle);
+      final place = writer.placeFor(fromFile);
+      final name = nodeFileName(now(), newTitle);
+      final fileName = place == null ? name : place.fileOf(name);
       final result = await writer.create(
-          fileName, nodeFileText(id: id, title: newTitle));
+          fileName,
+          nodeFileText(
+              id: id, title: newTitle, tags: place?.tags ?? const []));
       switch (result) {
         case Created() || WrittenNotIndexed():
           return (id: id, title: newTitle, newFile: fileName);
